@@ -13,6 +13,7 @@
 
 pub mod addr;
 pub mod consts;
+pub mod reactor;
 pub mod sys;
 pub mod types;
 

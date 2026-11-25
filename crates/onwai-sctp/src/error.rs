@@ -84,6 +84,32 @@ pub enum Error {
     /// The configuration is invalid.
     #[error("invalid configuration: {0}")]
     Config(#[from] ConfigError),
+    /// The association is closed (shut down, aborted or lost).
+    #[error("the association is closed")]
+    Closed,
+    /// A message is larger than the configured `max_message_len` (when receiving, the oversize message was discarded
+    /// and the association is still usable).
+    #[error("message of {len} bytes exceeds the limit of {limit}")]
+    MessageTooLarge {
+        /// Size of the message (received so far, when it was discarded mid-way).
+        len: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A message the kernel would refuse anyway, caught early.
+    #[error("invalid message: {0}")]
+    InvalidMessage(&'static str),
+    /// A stream identifier the association did not negotiate.
+    #[error("stream {stream} is not available (the association has {streams} outbound streams)")]
+    InvalidStream {
+        /// The stream asked for.
+        stream: u16,
+        /// Outbound streams negotiated.
+        streams: u16,
+    },
+    /// An operation did not finish in time.
+    #[error("timed out: {0}")]
+    Timeout(&'static str),
     /// A notification could not be decoded.
     #[error("bad notification: {0}")]
     Notification(#[from] NotifyError),
@@ -99,6 +125,37 @@ impl Error {
             _ => Self::Io(e),
         }
     }
+}
+
+impl Error {
+    /// The association is gone: [`Error::Closed`], or a reset / broken-pipe style I/O error.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Error::Closed => true,
+            Error::Io(e) => is_closed_errno(e),
+            _ => false,
+        }
+    }
+}
+
+/// Map the errors a dead association produces to [`Error::Closed`], leave the rest as I/O errors.
+pub(crate) fn classify_io(e: io::Error) -> Error {
+    if is_closed_errno(&e) {
+        Error::Closed
+    } else {
+        Error::Io(e)
+    }
+}
+
+fn is_closed_errno(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ECONNRESET)
+            | Some(libc::EPIPE)
+            | Some(libc::ENOTCONN)
+            | Some(libc::ECONNABORTED)
+            | Some(libc::ESHUTDOWN)
+    )
 }
 
 /// `Result` with this crate's [`Error`].

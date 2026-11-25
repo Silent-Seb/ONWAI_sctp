@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-2 done (workspace skeleton, `sctp-sys`, config / notifications / socket options); steps 3-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
+> **Status: steps 0-3 done (workspace skeleton, `sctp-sys`, config / notifications / socket options, async listener and association); steps 4-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
 > surface and the intended API. The checklist at the end is the source of truth; the tutorial shows the **target API** and is
 > corrected as each step lands. Not committed, not pushed.
 
@@ -176,15 +176,15 @@ use onwai_sctp::{Event, OutMessage, SctpAssociation, SctpConfig, SctpListener};
 // server
 let cfg = SctpConfig::builder().local(["127.0.0.1:38412".parse()?]).build()?;
 let listener = SctpListener::bind(&cfg)?;
-let (assoc, _peer) = listener.accept().await?;                 // Arc<SctpAssociation>
+let (assoc, _peer) = listener.accept().await?;                 // SctpAssociation (Arc it to share)
 while let Event::Message(m) = assoc.recv().await? {
-    assoc.send(OutMessage::new(m.stream, m.ppid, m.data)).await?;   // echo on the same stream
+    assoc.send(&OutMessage::new(m.stream, m.ppid, m.data)).await?;   // echo on the same stream
 }
 
 // client
 let cfg = SctpConfig::builder().build()?;
 let assoc = SctpAssociation::connect(&cfg, &["127.0.0.1:38412".parse()?]).await?;
-assoc.send(OutMessage::new(0, 60, b"hello".as_slice())).await?;
+assoc.send(&OutMessage::new(0, 60, b"hello".as_slice())).await?;
 match assoc.recv().await? {
     Event::Message(m) => println!("stream {} ppid {} {:?}", m.stream, m.ppid, m.data),
     Event::Notification(n) => println!("{n:?}"),                // CommUp, PeerAddrChange, …
@@ -284,8 +284,17 @@ Without the kernel module the tests print a skip message and pass; when `CI` is 
       hand-built buffers, every truncation an error, 25,000 garbage inputs never panic; **every config row read back from the kernel**
       (`SctpSocket::applied`). Finding: `SCTP_FRAGMENT_INTERLEAVE` is a plain `int` on Linux, not `sctp_assoc_value`. A failing option is
       reported by name (`Error::SocketOption`). `cmsg.rs` from the plan was not needed: `sctp-sys` already builds `SCTP_SNDINFO` and parses `SCTP_RCVINFO`.
-- [ ] **3. `onwai-sctp` async I/O** — listener, association, reassembly, size cap, events. Loopback tests: PPID byte order, per-stream
-      ordering, 1 MiB message, over-cap message, notifications, multi-homing, 50 associations, cancel-safety, back-pressure.
+- [x] **3. `onwai-sctp` async I/O** — listener, association, reassembly, size cap, events. Verified by 17 loopback tests (+ 6 unit tests of the reassembler): PPID
+      byte order against a raw `sctp-sys` peer in both directions, per-stream ordering, a message as large as the send buffer, over-cap message
+      discarded without losing sync, `COMM_UP` / `SHUTDOWN` / `COMM_LOST` notifications, multi-homed listener and `connectx`, 50 associations on
+      one listener, option inheritance by accepted associations, closed-port connect fails fast, **cancel-safe `recv`** (reader cancelled
+      hundreds of times mid-message, data intact), back-pressure (`send` waits when the peer does not read).
+      Findings: (a) tokio's `AsyncFd::register` is `unsafe`, so registration lives in `sctp_sys::reactor` and `onwai-sctp` stays `forbid(unsafe_code)`;
+      (b) SCTP refuses a message larger than `SO_SNDBUF`, which is itself capped by `net.core.wmem_max` (212 992 here), so the largest message is
+      what `applied_options().send_buffer` reports (`Error::MessageTooLarge` carries it); (c) a "dead first address" cannot be simulated on
+      loopback (a closed port answers ABORT), so `connectx` multi-address behaviour is tested only with a multi-homed listener;
+      (d) `accept` returns an owned `SctpAssociation` (wrap it in `Arc` to share) and `abort(self)` consumes it, because a one-to-one socket can only
+      send an ABORT by being closed; `shutdown(&self)` is graceful (`SHUT_WR`) and polls the association state until closed or `shutdown_timeout`.
 - [ ] **4. Reconnect helper** — `Backoff`, `connect_with_retry`; paused-clock tests and a late-started listener.
 - [ ] **5. `onwai-sctp-ngap`** — constants, stream policy, `NgapServer`, `NgapClient`, `ManagedClient`, `TnlaInfo`. End-to-end NG Setup with real
       `onwai-ngap` types, ONWAI_ngap hex vectors, invalid PDU, stream pinning, reconnect with a new generation.

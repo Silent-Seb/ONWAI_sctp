@@ -323,7 +323,21 @@ impl SctpSocket {
 
     /// Read the options back from the kernel.
     pub fn applied(&self) -> Result<AppliedOptions> {
-        let fd = self.fd();
+        read_applied(self.fd(), self.family)
+    }
+
+    /// The configured addresses a listener must have: errors if `local` is empty.
+    pub fn require_local(cfg: &SctpConfig) -> Result<()> {
+        if cfg.local.is_empty() {
+            return Err(ConfigError::NoLocalAddress.into());
+        }
+        Ok(())
+    }
+}
+
+/// Read the options of any SCTP socket back from the kernel.
+pub fn read_applied(fd: BorrowedFd<'_>, family: Family) -> Result<AppliedOptions> {
+    {
         let init = sys::getsockopt(fd, SOL_SCTP, SCTP_INITMSG, SctpInitmsg::default())?;
         let rto = sys::getsockopt(fd, SOL_SCTP, SCTP_RTOINFO, SctpRtoinfo::default())?;
         let assoc = sys::getsockopt(fd, SOL_SCTP, SCTP_ASSOCINFO, SctpAssocparams::default())?;
@@ -335,7 +349,7 @@ impl SctpSocket {
         )?;
         let sack = sys::getsockopt(fd, SOL_SCTP, SCTP_DELAYED_ACK_TIME, SctpSackInfo::default())?;
         let int = |level, opt| sys::getsockopt(fd, level, opt, 0i32);
-        let tos = match self.family {
+        let tos = match family {
             Family::V4 => int(libc::IPPROTO_IP, libc::IP_TOS)?,
             Family::V6 => int(libc::IPPROTO_IPV6, libc::IPV6_TCLASS)?,
         };
@@ -363,13 +377,5 @@ impl SctpSocket {
             fragment_interleave: int(SOL_SCTP, SCTP_FRAGMENT_INTERLEAVE)? as u32,
             recv_rcvinfo: int(SOL_SCTP, SCTP_RECVRCVINFO)? != 0,
         })
-    }
-
-    /// The configured addresses a listener must have: errors if `local` is empty.
-    pub fn require_local(cfg: &SctpConfig) -> Result<()> {
-        if cfg.local.is_empty() {
-            return Err(ConfigError::NoLocalAddress.into());
-        }
-        Ok(())
     }
 }

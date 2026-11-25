@@ -3,6 +3,7 @@
 //! Layers (built step by step, see the repository README):
 //!
 //! * [`config`]: what the network function can set ([`SctpConfig`] and friends, optional `serde`).
+//! * [`assoc`] and [`listener`]: the async API ([`SctpAssociation`], [`SctpListener`]).
 //! * [`socket`]: a configured, non-blocking one-to-one SCTP socket ([`SctpSocket`]) with option read-back.
 //! * [`notify`] and [`event`]: typed notifications, messages and events.
 //! * [`error`]: error types.
@@ -12,15 +13,20 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod assoc;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod listener;
 pub mod notify;
+mod reassembly;
 pub mod socket;
 
+pub use assoc::{AssocStatus, LocalState, PeerInfo, SctpAssociation};
 pub use config::{Heartbeat, InitParams, Rto, SctpConfig, SctpConfigBuilder};
 pub use error::{ConfigError, Error, NotifyError, Result};
 pub use event::{Event, Message, OutMessage};
+pub use listener::SctpListener;
 pub use notify::{
     AssocChange, AssocState, Notification, PartialDelivery, PeerAddrChange, PeerAddrState,
     RemoteError, SendFailed, parse_notification,

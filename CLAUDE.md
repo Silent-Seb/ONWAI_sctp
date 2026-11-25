@@ -1,0 +1,21 @@
+# ONWAI_sctp — notes for Claude Code
+
+Rust SCTP transport for the 5G N2 interface (AMF and O-CU), carrying NGAP from `../ONWAI_ngap`. **Read `README.md` first**: it
+holds the scope, the configuration table, the API the plan commits to and the step checklist (keep it ticked).
+
+## Rules of the repo
+- **Commit after every step** of the README checklist (user request, 2026-11-25). Do not push unless asked.
+- `unsafe` lives only in `crates/sctp-sys` (`#![allow(unsafe_code)]`, every block with a `// SAFETY:` comment). `onwai-sctp` and
+  `onwai-sctp-ngap` are `#![forbid(unsafe_code)]`.
+- No `libsctp` / `netinet/sctp.h`: constants and structs are written by hand from RFC 6458 and `/usr/include/linux/sctp.h`;
+  `sctp-sys/tests/abi.rs` compares them with the installed header.
+- Write the code from the RFCs and the kernel header; do not copy or translate other SCTP stacks. Do not mention the names
+  of other 5G core projects in code, docs or commit messages (say "other public traces" if needed).
+- `onwai-sctp` is NGAP-agnostic; only `onwai-sctp-ngap` may depend on ONWAI_ngap (git dependency + local `[patch]`; no submodule).
+- The specs are not vendored. TS 38.412 is not in `/home/sebastian/workspace/specs/TS_spec/`: any rule taken from it is marked
+  **verify** in code docs and in README.
+- PPID is host order in the API; the wrapper converts (kernel treats it as an opaque network-order word).
+- Tests need the kernel `sctp` module: they print a skip message and pass without it, and **fail when `CI` is set**.
+- Dev host has ~1.85 GB RAM: build with `-j2`. `onwai-sctp-ngap` pulls the generated `ngap-types` (~660 MB to type-check).
+- Before each commit: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -j2 -- -D warnings`, `cargo test -j2`.
+- Commit trailer: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.

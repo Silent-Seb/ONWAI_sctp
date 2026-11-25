@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load the SCTP kernel module (tests fail, not skip, when CI is set and SCTP is missing)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y linux-modules-extra-$(uname -r) || true
+          sudo modprobe sctp
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      # `onwai-sctp-ngap` needs ONWAI_ngap (git dependency) from step 5 on; until then only the core crates exist.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

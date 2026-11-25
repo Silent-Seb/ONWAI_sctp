@@ -1,0 +1,291 @@
+# ONWAI_sctp
+
+A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both ends of the link: the **AMF** (accepts
+associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
+It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
+
+> **Status: step 0 done (workspace skeleton); steps 1-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
+> surface and the intended API. The checklist at the end is the source of truth; the tutorial shows the **target API** and is
+> corrected as each step lands. Not committed, not pushed.
+
+**Scope:** Linux kernel SCTP (one-to-one sockets), multi-homing, multi-streaming, typed notifications, async on tokio, and an
+NGAP adapter (PPID 60, port 38412, stream policy, supervised reconnect for the O-CU).
+**Not in scope:** DTLS / SCTP-AUTH; IPsec (deploy it under the socket); one-to-many sockets and peel-off; non-Linux;
+NGAP procedure state machines, per-UE / per-gNB state, AP-ID handling and clause-10 *replies* (those belong to the AMF and
+O-CU applications); load-balancing across TNL associations.
+
+---
+
+## Where the rules come from
+
+| Source | What this repo takes from it |
+|---|---|
+| 3GPP TS 38.413 (Rel-19 v19.4.0) | Clause 5: non-UE-associated vs UE-associated signalling. Clause 6: the signalling connection **delivers NGAP messages in sequence** and NGAP is **notified when it breaks**. §8.7.1.1: NG Setup is the first procedure after the TNL association is operational. §8.7.2 / §8.7.3: TNL association add / update / remove. §9.3.2.9–10: `TNLAssociationUsage` (`ue`, `non-ue`, `both`) and `TNLAddressWeightFactor` (0..255). |
+| 3GPP TS 38.412 *(not in the local spec folder; every rule from it is marked **verify**)* | SCTP PPID 60, destination port 38412, stream 0 for non-UE-associated signalling, at least one further stream for UE-associated signalling. |
+| 3GPP TS 33.501 | N2 protection (IPsec, DTLS). Outside this crate. |
+| RFC 9260 / 4960, RFC 6458, `sctp(7)`, `linux/sctp.h` | The protocol, the sockets API we implement, and the kernel ABI. |
+
+The specifications are **not vendored** and not copied here (see `NOTICE.md`). Where this README and a specification disagree,
+**the specification wins**. TS 38.413 does *not* define PPID, port or stream numbers; those are in TS 38.412 — add it to the spec
+folder and check the **verify** items before relying on them.
+
+The code is written from the protocol documents and the kernel header, not translated from another SCTP stack.
+
+---
+
+## Repository structure
+
+```
+ONWAI_sctp/
+├── Cargo.toml  rust-toolchain.toml  rustfmt.toml       workspace; toolchain pinned to 1.100.0 like ONWAI_ngap
+├── .cargo/config.toml.example                          local [patch] to ../ONWAI_ngap (copy to config.toml; git-ignored)
+├── README.md  CLAUDE.md  LICENSE  NOTICE.md
+├── .github/workflows/ci.yml                            fmt, clippy -D warnings, tests (loads the sctp module on the runner)
+├── docs/
+│   ├── architecture.md          layering, where `unsafe` lives, cancel-safety, data flow
+│   ├── ngap-transport-rules.md  what 38.413 / 38.412 require of the transport, with the "verify" list
+│   └── testing.md               loopback and multi-homing setup, tcpdump / Wireshark PPID check, skip-vs-fail rules
+└── crates/
+    ├── sctp-sys/         hand-written   raw Linux SCTP ABI: constants, #[repr(C)] structs, syscall wrappers   (the ONLY `unsafe`)
+    ├── onwai-sctp/       hand-written   safe tokio API: SctpConfig, SctpListener, SctpAssociation, Event, Notification, Backoff
+    └── onwai-sctp-ngap/  hand-written   NGAP adapter over onwai-ngap: NgapServer (AMF), NgapClient / ManagedClient (O-CU), streams
+```
+
+```
+sctp-sys  ←  onwai-sctp  ←  onwai-sctp-ngap  ── git / path dependency (no submodule, no copy) ──→  ONWAI_ngap
+```
+
+Planned files per crate:
+
+| Crate | Files |
+|---|---|
+| `sctp-sys` | `consts.rs` `types.rs` `addr.rs` `sys.rs`, `tests/abi.rs` |
+| `onwai-sctp` | `config.rs` `socket.rs` `notify.rs` `cmsg.rs` `assoc.rs` `listener.rs` `event.rs` `reconnect.rs` `error.rs`, `tests/`, `examples/` |
+| `onwai-sctp-ngap` | `consts.rs` `streams.rs` `config.rs` `assoc.rs` `server.rs` `client.rs`, `tests/`, `examples/` |
+
+`unsafe` is denied workspace-wide; only `sctp-sys` allows it, and every block carries a `// SAFETY:` comment. The other two
+crates are `#![forbid(unsafe_code)]`. Only `onwai-sctp-ngap` depends on ONWAI_ngap, so the core builds without its 70k-line
+generated crate.
+
+---
+
+## Design
+
+1. **One-to-one sockets (`SOCK_STREAM`), one fd per association.** `accept()` yields an association, each with its own task,
+   back-pressure and close.
+2. **Multi-homing is first class.** `bindx` for several local addresses, `connectx` for several peer addresses,
+   `local_addrs()` / `peer_addrs()` / `primary_peer()`, heartbeat and path-retransmission limits, peer-address-change events.
+3. **Host-order PPID in the API.** The kernel carries the PPID as an opaque network-order word; the wrapper converts, so you
+   pass and read `60`. A test pins the wire value against a raw `sendmsg` on the other side.
+4. **No C library.** The host needs the kernel SCTP module but not `libsctp-dev`; constants and structs come from the kernel
+   header (`linux/sctp.h`) and are checked against it by a test.
+5. **Ancillary-data API only** (RFC 6458: `SCTP_SNDINFO` on send, `SCTP_RCVINFO` on receive, `SCTP_EVENT` for notifications).
+6. **Reassembly inside the wrapper, cancel-safe.** A message the kernel delivers in pieces is rebuilt in the association's own
+   state, so dropping a `recv()` future loses nothing. A message larger than `max_message_len` is drained and reported as an
+   error without losing stream synchronisation.
+7. **Notifications are typed events**, not hidden: `CommUp`, `CommLost`, `Restart`, `ShutdownComplete`, `PeerAddrChange`,
+   `SendFailed`, `RemoteError`, …
+8. **`&self` I/O.** `Arc<SctpAssociation>` is shared by one reader task and any number of writers.
+9. **The adapter sends nothing on its own.** Like the codec, it hands you what happened (`Invalid`, `AssociationLost`,
+   `Up { generation }`) and you decide what to send (NG Setup, Error Indication, …).
+10. **NGAP is always sent ordered** (38.413 clause 6, in-sequence delivery); unordered delivery is not offered by the adapter.
+
+---
+
+## Requirements
+
+- Linux with the SCTP kernel module: `sudo modprobe sctp` (Ubuntu may need `sudo apt install linux-modules-extra-$(uname -r)`).
+  Creating an SCTP socket needs no root.
+- Rust 1.100.0 (pinned by `rust-toolchain.toml`).
+- For `onwai-sctp-ngap`: a checkout of ONWAI_ngap next to this repo, wired in with
+  `cp .cargo/config.toml.example .cargo/config.toml` (a `[patch]` to `../ONWAI_ngap/crates/onwai-ngap`). Without it Cargo uses the
+  pinned git revision.
+- Low-memory hosts: build with `-j2`; only the NGAP adapter pulls the generated `ngap-types` (about 660 MB peak to type-check).
+
+---
+
+## Configuration reference
+
+What the network function (NF) can set. Two layers: `SctpConfig` (transport, shared) inside `NgapConfig` (role + NGAP). All
+config structs are `#[non_exhaustive]`, are created through builders with defaults, are checked by `build()`, and derive
+`serde::Deserialize` behind the optional `serde` feature (durations in milliseconds), so the NF can embed them in its own
+YAML/TOML. **This repo reads no config file; loading is the NF's job.** Anything left unset stays at the kernel default.
+
+| Parameter | Default | AMF | CU-CP | Maps to |
+|---|---|:-:|:-:|---|
+| `local` addresses (multi-homed), `port` | AMF `[::]:38412`; CU none (ephemeral) | listen | optional source | `bindx` |
+| `peers` (AMF addresses: one association, multi-homed) | — | — | required | `connectx` |
+| `backlog` | 128 | ✔ | — | `listen` |
+| `max_associations` (extra peers are aborted) | unlimited | ✔ | — | wrapper |
+| `peer_allow_list` (IP / CIDR; others aborted before the NF sees them) | allow all | ✔ | — | wrapper |
+| `init.out_streams`, `init.max_in_streams` | 16 / 16 | ✔ | ✔ | `SCTP_INITMSG` |
+| `init.max_attempts`, `init.max_init_timeo` | kernel | ✔ | ✔ | `SCTP_INITMSG` |
+| `rto.initial` / `min` / `max` | kernel | ✔ | ✔ | `SCTP_RTOINFO` |
+| `assoc_max_retrans`, `path_max_retrans` | kernel | ✔ | ✔ | `SCTP_ASSOCINFO`, `SCTP_PEER_ADDR_PARAMS` |
+| `heartbeat` interval / disable | 30 s | ✔ | ✔ | `SCTP_PEER_ADDR_PARAMS` |
+| `sack_delay`, `sack_freq` | kernel | ✔ | ✔ | `SCTP_DELAYED_SACK` |
+| `nodelay` | true | ✔ | ✔ | `SCTP_NODELAY` |
+| `send_buffer`, `recv_buffer` | kernel | ✔ | ✔ | `SO_SNDBUF`, `SO_RCVBUF` |
+| `max_message_len` | 256 KiB | ✔ | ✔ | wrapper (reassembly cap) |
+| `dscp` | none | ✔ | ✔ | `IP_TOS` / `IPV6_TCLASS` |
+| `ipv6_only`, `reuse_addr`, `bind_device` | off / on / none | ✔ | ✔ | socket options |
+| `connect_timeout`, `shutdown_timeout` | 5 s / 3 s | — | ✔ | wrapper |
+| `retry` (`Backoff`: initial, max, jitter, max attempts) | 100 ms → 10 s, endless | — | ✔ | wrapper |
+| `stream_policy`, `streams` | `PerUeHash`, 8 | ✔ | ✔ | adapter |
+
+Changeable at run time (38.413 §8.7.2 / §8.7.3 TNL association changes): `ManagedClient::update_peers`, `close`,
+`NgapAssociation::shutdown` / `abort`, `NgapServer::set_allow_list`, `close_association`. Everything else is fixed at start.
+Adding a second TNL association means the NF starts another `ManagedClient`; `TnlaInfo { usage, weight }` is plain metadata the
+NF keeps next to it (`TnlaUsage::{Ue, NonUe, Both}`, weight 0..255), with no logic in this repo.
+
+### Who calls what
+
+The NF owns the application logic; the wrapper owns the socket. The NF never touches `libc` or file descriptors.
+
+| Role | NF calls | Wrapper does | NF must then |
+|---|---|---|---|
+| AMF | `NgapServer::bind(cfg)`, `accept()` in a loop | listens, applies allow-list and `max_associations`, hands over an `NgapAssociation` (peer addresses, assoc id, negotiated streams) | spawn a task per gNB: `recv_pdu()` → handle (incl. NG Setup) → `send_pdu()` |
+| CU-CP | `ManagedClient::spawn(cfg)` (or one-shot `NgapClient::connect`) | connects, then loops *Connecting → Up → Lost → backoff*, emitting `Up { generation }` / `Down` | **send NG Setup Request on every `Up`** (38.413 §8.7.1.1), then UE-associated traffic |
+| Both | `recv_pdu()` / `send_pdu(pdu, stream)` | encodes / decodes with `onwai-ngap`, picks the stream, reports `Invalid` / `AssociationLost` | apply the clause-10 reaction on `Invalid`; drop per-gNB state on `AssociationLost` |
+
+---
+
+## Tutorial (target API)
+
+> These listings show the API the plan commits to. They are moved into `examples/` (compiled in CI) as each step is done, and
+> this section is then regenerated from those files.
+
+### 0. Lifecycle in one picture
+
+```
+ O-CU (CU-CP)                                        AMF
+ ManagedClient::spawn ── connectx / INIT ─────────▶  NgapServer::accept
+        Up{generation=1} ◀──── CommUp ────────────▶  NgapAssociation
+ send NG Setup Request ── stream 0, PPID 60 ──────▶  recv_pdu → NG Setup Request
+        recv_pdu ◀───────── stream 0 ─────────────  send_pdu(NG Setup Response)
+ UE traffic ── stream ≥ 1 (pinned per UE) ─────────▶  recv_pdu …
+        Down{cause} ◀──── link lost ───────────────  AssociationLost
+        Up{generation=2} (after backoff)  → send NG Setup Request again
+```
+
+### 1. Echo over SCTP (core crate, no NGAP)
+
+```rust
+use onwai_sctp::{Event, OutMessage, SctpAssociation, SctpConfig, SctpListener};
+
+// server
+let cfg = SctpConfig::builder().local(["127.0.0.1:38412".parse()?]).build()?;
+let listener = SctpListener::bind(&cfg)?;
+let (assoc, _peer) = listener.accept().await?;                 // Arc<SctpAssociation>
+while let Event::Message(m) = assoc.recv().await? {
+    assoc.send(OutMessage::new(m.stream, m.ppid, m.data)).await?;   // echo on the same stream
+}
+
+// client
+let cfg = SctpConfig::builder().build()?;
+let assoc = SctpAssociation::connect(&cfg, &["127.0.0.1:38412".parse()?]).await?;
+assoc.send(OutMessage::new(0, 60, b"hello".as_slice())).await?;
+match assoc.recv().await? {
+    Event::Message(m) => println!("stream {} ppid {} {:?}", m.stream, m.ppid, m.data),
+    Event::Notification(n) => println!("{n:?}"),                // CommUp, PeerAddrChange, …
+}
+```
+
+### 2. Multi-homing
+
+```rust
+let cfg = SctpConfig::builder()
+    .local(["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?])   // AMF, two paths
+    .heartbeat(Duration::from_secs(5)).path_max_retrans(3)
+    .build()?;
+let assoc = SctpAssociation::connect(&client_cfg, &["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?]).await?;
+println!("{:?} primary {:?}", assoc.peer_addrs()?, assoc.primary_peer()?);
+// a failing path shows up as Event::Notification(Notification::PeerAddrChange { .. })
+```
+
+### 3. AMF side
+
+```rust
+use onwai_sctp_ngap::{NgapConfig, NgapEvent, NgapServer, StreamSelect};
+use onwai_ngap::types::*;
+
+let mut server = NgapServer::bind(NgapConfig::amf().local(["[::]:38412".parse()?]).streams(8))?;
+loop {
+    let gnb = server.accept().await?;                          // NgapAssociation
+    tokio::spawn(async move {
+        while let Ok(ev) = gnb.recv_pdu().await {
+            match ev {
+                NgapEvent::Pdu { decoded, .. } => { /* NG Setup Request → build NgSetupResponse */
+                    gnb.send_pdu(&response, StreamSelect::NonUe).await.ok(); }
+                NgapEvent::Invalid { error, .. } => { /* error.reaction(), error.error_indication() */ }
+                NgapEvent::AssociationLost(_) => break,        // drop per-gNB state
+            }
+        }
+    });
+}
+```
+
+### 4. O-CU side
+
+```rust
+use onwai_sctp::Backoff;
+use onwai_sctp_ngap::{ClientEvent, ManagedClient, NgapConfig, StreamSelect};
+
+let (client, mut events) = ManagedClient::spawn(
+    NgapConfig::o_cu().peers(["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?])
+        .retry(Backoff::exponential(Duration::from_millis(100), Duration::from_secs(10))))?;
+while let Some(ev) = events.recv().await {
+    match ev {
+        ClientEvent::Up { generation, .. } => client.send_pdu(&ng_setup_request, StreamSelect::NonUe).await?,
+        ClientEvent::Pdu { decoded, .. }   => { /* NG Setup Response, DL NAS Transport, … */ }
+        ClientEvent::Down { cause }        => eprintln!("N2 down: {cause}"),   // reconnect is automatic
+        ClientEvent::Invalid { error, .. } => { /* clause-10 reaction */ }
+    }
+}
+// UE-associated traffic keeps one stream per UE (stream >= 1):
+client.send_pdu(&initial_ue_message, StreamSelect::Ue(ran_ue_ngap_id)).await?;
+```
+
+### 5. Handling faults
+
+`NgapEvent::Invalid` carries the `onwai_ngap::DecodeError` and the raw octets; `error.reaction()` tells you whether to answer
+with an Error Indication, the procedure's failure message, or nothing. The adapter never answers by itself. A broken
+association arrives as `AssociationLost` (AMF) or `Down` (CU-CP); the AMF drops the gNB's state, the CU-CP supervisor reconnects
+and announces the new `generation`.
+
+### 6. Inspecting traffic
+
+```bash
+sudo tcpdump -i lo -w n2.pcap sctp          # then open in Wireshark, filter: ngap
+```
+Expect payload protocol identifier 60, NG Setup on stream 0, UE-associated messages on a stream ≥ 1.
+
+### 7. Running the tests
+
+```bash
+cargo test -p sctp-sys -p onwai-sctp -j2     # needs the kernel sctp module, no ONWAI_ngap
+cargo test -p onwai-sctp-ngap -j2            # needs ../ONWAI_ngap (see .cargo/config.toml.example)
+```
+Without the kernel module the tests print a skip message and pass; when `CI` is set they fail instead.
+
+---
+
+## Implementation steps
+
+- [x] **0. Bootstrap** — workspace, toolchain pin, lints, LICENSE / NOTICE, `.gitignore`, `.cargo/config.toml.example`, CLAUDE.md, CI skeleton.
+- [ ] **1. `sctp-sys`** — constants, `repr(C)` structs, address packing, `socket` / `bindx` / `connectx` / `sendmsg` / `recvmsg` /
+      `getsockopt` / `setsockopt` / `getpaddrs` / `getladdrs`. Verified by an ABI test against `linux/sctp.h` and a kernel round-trip of every struct.
+- [ ] **2. `onwai-sctp` pure parts** — config + builder + validation + `serde`, notification parser, ancillary-data build / parse, errors.
+      Unit tests on hand-built buffers; every truncation is an error or a value, never a panic.
+- [ ] **3. `onwai-sctp` async I/O** — listener, association, reassembly, size cap, events. Loopback tests: PPID byte order, per-stream
+      ordering, 1 MiB message, over-cap message, notifications, multi-homing, 50 associations, cancel-safety, back-pressure.
+- [ ] **4. Reconnect helper** — `Backoff`, `connect_with_retry`; paused-clock tests and a late-started listener.
+- [ ] **5. `onwai-sctp-ngap`** — constants, stream policy, `NgapServer`, `NgapClient`, `ManagedClient`, `TnlaInfo`. End-to-end NG Setup with real
+      `onwai-ngap` types, ONWAI_ngap hex vectors, invalid PDU, stream pinning, reconnect with a new generation.
+- [ ] **6. Examples, docs, CI** — `echo_*`, `amf_server`, `ocu_client`; `docs/*`; CI that loads the `sctp` module.
+
+## Open items
+
+1. **TS 38.412 is not in `specs/TS_spec/`.** PPID 60, port 38412 and the stream rules are written from memory; verify them.
+2. The `onwai-ngap` git dependency needs repository access in CI (the repo may be private).
+3. Nothing is committed or pushed yet.

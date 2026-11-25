@@ -12,17 +12,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Load the SCTP kernel module (tests fail, not skip, when CI is set and SCTP is missing)
+      - name: Load the SCTP kernel module (the tests fail, not skip, when CI is set and SCTP is missing)
         run: |
           sudo apt-get update
           sudo apt-get install -y linux-modules-extra-$(uname -r) || true
           sudo modprobe sctp
+      # ONWAI_ngap is a private repository: Cargo fetches it with the `git` command over SSH (.cargo/config.toml)
+      - name: SSH key for ONWAI_ngap
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.ONWAI_NGAP_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      # `onwai-sctp-ngap` needs ONWAI_ngap (git dependency) from step 5 on; until then only the core crates exist.
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
+      - name: Examples run end to end (echo, then NG Setup between O-CU and AMF)
+        run: |
+          cargo build --examples
+          ./target/debug/examples/echo_server 127.0.0.1:38512 & srv=$!
+          sleep 1
+          ./target/debug/examples/echo_client 127.0.0.1:38512
+          kill $srv
+          ./target/debug/examples/ocu_client 127.0.0.1:38612 & ocu=$!
+          ./target/debug/examples/amf_server 127.0.0.1:38612 --once
+          wait $ocu

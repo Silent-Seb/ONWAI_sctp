@@ -4,9 +4,9 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-5 done (skeleton, `sctp-sys`, config / notifications / socket options, async listener and association, reconnect, NGAP adapter); step 6 (examples, docs, CI) is open.** This README fixes the scope, the repository skeleton, the configuration
-> surface and the intended API. The checklist at the end is the source of truth; the tutorial shows the **target API** and is
-> corrected as each step lands. Not committed, not pushed.
+> **Status: steps 0-6 done.** 90 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run end to end.
+> Committed locally, **not pushed**: the CI workflow has never run. Not done: a packet capture of the wire (needs root).
+> Rules that come from TS 38.412, which is not in the local spec folder, are marked **verify**.
 
 **Scope:** Linux kernel SCTP (one-to-one sockets), multi-homing, multi-streaming, typed notifications, async on tokio, and an
 NGAP adapter (PPID 60, port 38412, stream policy, supervised reconnect for the O-CU).
@@ -152,10 +152,10 @@ The NF owns the application logic; the wrapper owns the socket. The NF never tou
 
 ---
 
-## Tutorial (target API)
+## Tutorial
 
-> These listings show the API the plan commits to. They are moved into `examples/` (compiled in CI) as each step is done, and
-> this section is then regenerated from those files.
+The listings in sections 1, 3 and 4 are the files under `examples/`, which CI builds and runs; section 2 is a snippet. Start with `sudo modprobe sctp` if the kernel
+module is not loaded.
 
 ### 0. Lifecycle in one picture
 
@@ -170,105 +170,394 @@ The NF owns the application logic; the wrapper owns the socket. The NF never tou
         Up{generation=2} (after backoff)  → send NG Setup Request again
 ```
 
+The network function calls `NgapServer` (AMF) or `ManagedClient` (CU-CP); the wrapper owns the socket, the streams and the reconnect.
+The wrapper never sends NGAP on its own: NG Setup, the clause-10 reply to a faulty PDU and the per-gNB state are the NF's.
+
 ### 1. Echo over SCTP (core crate, no NGAP)
 
+`crates/onwai-sctp/examples/echo_server.rs` (`cargo run -p onwai-sctp --example echo_server`):
+
 ```rust
-use onwai_sctp::{Event, OutMessage, SctpAssociation, SctpConfig, SctpListener};
+//! Echo every SCTP message back on the stream it came in on, and print the notifications.
+//!
+//! `cargo run -p onwai-sctp --example echo_server [listen-addr]`   (default 127.0.0.1:38412)
+//! Needs the kernel `sctp` module (`sudo modprobe sctp`).
 
-// server
-let cfg = SctpConfig::builder().local(["127.0.0.1:38412".parse()?]).build()?;
-let listener = SctpListener::bind(&cfg)?;
-let (assoc, _peer) = listener.accept().await?;                 // SctpAssociation (Arc it to share)
-while let Event::Message(m) = assoc.recv().await? {
-    assoc.send(&OutMessage::new(m.stream, m.ppid, m.data)).await?;   // echo on the same stream
-}
+use onwai_sctp::{Event, InitParams, OutMessage, SctpConfig, SctpListener};
 
-// client
-let cfg = SctpConfig::builder().build()?;
-let assoc = SctpAssociation::connect(&cfg, &["127.0.0.1:38412".parse()?]).await?;
-assoc.send(&OutMessage::new(0, 60, b"hello".as_slice())).await?;
-match assoc.recv().await? {
-    Event::Message(m) => println!("stream {} ppid {} {:?}", m.stream, m.ppid, m.data),
-    Event::Notification(n) => println!("{n:?}"),                // CommUp, PeerAddrChange, …
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let addr = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "127.0.0.1:38412".into());
+    let cfg = SctpConfig::builder()
+        .local([addr.parse()?])
+        .init(InitParams::default().streams(8, 8))
+        .build()?;
+    let listener = SctpListener::bind(&cfg)?;
+    println!("listening on {:?}", listener.local_addrs()?);
+
+    loop {
+        let (assoc, peer) = listener.accept().await?;
+        println!(
+            "association {} from {:?}, {} streams",
+            peer.assoc_id, peer.addrs, peer.out_streams
+        );
+        tokio::spawn(async move {
+            loop {
+                match assoc.recv().await {
+                    Ok(Event::Message(m)) => {
+                        println!(
+                            "stream {} ppid {}: {} bytes",
+                            m.stream,
+                            m.ppid,
+                            m.data.len()
+                        );
+                        if let Err(e) = assoc.send(&OutMessage::new(m.stream, m.ppid, m.data)).await
+                        {
+                            println!("send failed: {e}");
+                            break;
+                        }
+                    }
+                    Ok(Event::Notification(n)) => println!("notification: {n:?}"),
+                    Ok(_) => {}
+                    Err(e) => {
+                        println!("association over: {e}");
+                        break;
+                    }
+                }
+            }
+        });
+    }
 }
 ```
+
+`crates/onwai-sctp/examples/echo_client.rs` (`cargo run -p onwai-sctp --example echo_client`):
+
+```rust
+//! Send one message and print the echo, then shut the association down gracefully.
+//!
+//! `cargo run -p onwai-sctp --example echo_client [server-addr ...]`   (default 127.0.0.1:38412; several addresses of one
+//! multi-homed server may be given).
+
+use onwai_sctp::{Event, OutMessage, SctpAssociation, SctpConfig};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut peers: Vec<std::net::SocketAddr> = std::env::args()
+        .skip(1)
+        .map(|a| a.parse())
+        .collect::<Result<_, _>>()?;
+    if peers.is_empty() {
+        peers.push("127.0.0.1:38412".parse()?);
+    }
+    let assoc = SctpAssociation::connect(&SctpConfig::default(), &peers).await?;
+    println!(
+        "up: peer addresses {:?}, {} outbound streams",
+        assoc.peer_addrs()?,
+        assoc.out_streams()
+    );
+
+    assoc
+        .send(&OutMessage::new(1, 60, b"hello".to_vec()))
+        .await?;
+    loop {
+        match assoc.recv().await? {
+            Event::Message(m) => {
+                println!(
+                    "echo on stream {}: {:?}",
+                    m.stream,
+                    String::from_utf8_lossy(&m.data)
+                );
+                break;
+            }
+            Event::Notification(n) => println!("notification: {n:?}"),
+            _ => {}
+        }
+    }
+    assoc.shutdown().await?;
+    println!("closed gracefully");
+    Ok(())
+}
+```
+
+Things to notice: `accept()` returns an owned `SctpAssociation` (put it in an `Arc` to share it between a reader task and writers);
+`recv()` yields `Event::Message` *or* `Event::Notification` (the `CommUp` shows up first); the PPID is a plain `60`, not a byte-swapped word;
+`shutdown()` is graceful and the server sees `Shutdown`, then `ShutdownComplete`, then the association is closed.
 
 ### 2. Multi-homing
 
+Both ends can use several addresses of one host; this is how an AMF or a CU-CP survives the loss of one path
+(tested in `crates/onwai-sctp/tests/assoc.rs::multi_homing_listener_and_client`):
+
 ```rust
-let cfg = SctpConfig::builder()
-    .local(["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?])   // AMF, two paths
-    .heartbeat(Duration::from_secs(5)).path_max_retrans(3)
+use std::time::Duration;
+use onwai_sctp::{Event, Notification, SctpAssociation, SctpConfig, SctpListener};
+
+// server: one port, two addresses (an ephemeral port chosen for the first one is reused for the second)
+let server_cfg = SctpConfig::builder()
+    .local(["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?])
+    .heartbeat(Duration::from_secs(5)) // probe idle paths every 5 s
+    .path_max_retrans(3)               // declare a path unreachable after 3 retransmissions
     .build()?;
-let assoc = SctpAssociation::connect(&client_cfg, &["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?]).await?;
+let listener = SctpListener::bind(&server_cfg)?;
+
+// client: both addresses of the server go into one `connectx`
+let assoc = SctpAssociation::connect(&SctpConfig::default(), &["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?]).await?;
 println!("{:?} primary {:?}", assoc.peer_addrs()?, assoc.primary_peer()?);
-// a failing path shows up as Event::Notification(Notification::PeerAddrChange { .. })
+
+// a failing path is not a failure of the association: it is reported
+if let Event::Notification(Notification::PeerAddrChange(change)) = assoc.recv().await? {
+    println!("{} is now {:?}", change.addr, change.state);
+}
 ```
 
-### 3. AMF side
+### 3. The AMF: accept NG-RAN nodes
+
+`crates/onwai-sctp-ngap/examples/amf_server.rs` (`cargo run -p onwai-sctp-ngap --example amf_server`):
 
 ```rust
-use onwai_sctp_ngap::{NgapConfig, NgapEvent, NgapServer, StreamSelect};
-use onwai_ngap::types::*;
+//! The AMF side of N2: accept NG-RAN nodes and answer NG Setup Request with NG Setup Response.
+//!
+//! `cargo run -p onwai-sctp-ngap --example amf_server [listen-addr] [--once]`   (default 127.0.0.1:38412; `--once` serves
+//! one NG Setup and exits). Pair it with the `ocu_client` example. Needs the kernel `sctp` module.
 
-let mut server = NgapServer::bind(NgapConfig::amf().local(["[::]:38412".parse()?]).streams(8))?;
-loop {
-    let gnb = server.accept().await?;                          // NgapAssociation
-    tokio::spawn(async move {
-        while let Ok(ev) = gnb.recv_pdu().await {
-            match ev {
-                NgapEvent::Pdu { decoded, .. } => { /* NG Setup Request → build NgSetupResponse */
-                    gnb.send_pdu(&response, StreamSelect::NonUe).await.ok(); }
-                NgapEvent::Invalid { error, .. } => { /* error.reaction(), error.error_indication() */ }
-                NgapEvent::AssociationLost(_) => break,        // drop per-gNB state
+use ngap_aper::BitString;
+use onwai_sctp_ngap::ngap::types::*;
+use onwai_sctp_ngap::{NgapAssociation, NgapConfig, NgapEvent, NgapServer, StreamSelect};
+
+fn ng_setup_response() -> NgapPdu {
+    let plmn = PlmnIdentity(vec![0x00, 0xf1, 0x10]);
+    let slices = SliceSupportList(vec![SliceSupportItem::new(SNssai::new(Sst(vec![1])))]);
+    let guami = Guami::new(
+        plmn.clone(),
+        AmfRegionId(BitString::new(vec![1], 8).unwrap()),
+        AmfSetId(BitString::new(vec![0, 0x40], 10).unwrap()),
+        AmfPointer(BitString::new(vec![4], 6).unwrap()),
+    );
+    NgapPdu::SuccessfulOutcome(SuccessfulOutcome::NgSetupResponse(NgSetupResponse::new(
+        AmfName("amf-1".into()),
+        ServedGuamiList(vec![ServedGuamiItem::new(guami)]),
+        RelativeAmfCapacity(255),
+        PlmnSupportList(vec![PlmnSupportItem::new(plmn, slices)]),
+    )))
+}
+
+/// One NG-RAN node. Returns after answering an NG Setup Request when `once` is set.
+async fn serve(gnb: NgapAssociation, once: bool) {
+    loop {
+        match gnb.recv_pdu().await {
+            Ok(NgapEvent::Pdu { decoded, stream }) => {
+                println!("{} on stream {stream}", decoded.pdu.message_name());
+                if let NgapPdu::InitiatingMessage(InitiatingMessage::NgSetupRequest(req)) =
+                    decoded.pdu
+                {
+                    println!(
+                        "  NG Setup Request from {:?}",
+                        req.ran_node_name.map(|n| n.0)
+                    );
+                    // non-UE-associated signalling: stream 0
+                    if let Err(e) = gnb
+                        .send_pdu(&ng_setup_response(), StreamSelect::NonUe)
+                        .await
+                    {
+                        println!("  cannot answer: {e}");
+                        return;
+                    }
+                    println!("  NG Setup Response sent");
+                    if once {
+                        return;
+                    }
+                }
+            }
+            Ok(NgapEvent::Invalid { error, stream, raw }) => {
+                // the codec says what clause 10 requires; sending it is the application's decision
+                println!(
+                    "invalid PDU ({} bytes, stream {stream}): {error} -> {:?}",
+                    raw.len(),
+                    error.reaction()
+                );
+            }
+            Ok(NgapEvent::AssociationLost(cause)) => {
+                println!("association lost: {cause:?}");
+                return;
+            }
+            Ok(other) => println!("{other:?}"),
+            Err(e) => {
+                println!("receive failed: {e}");
+                return;
             }
         }
-    });
-}
-```
-
-### 4. O-CU side
-
-```rust
-use onwai_sctp::Backoff;
-use onwai_sctp_ngap::{ClientEvent, ManagedClient, NgapConfig, StreamSelect};
-
-let (client, mut events) = ManagedClient::spawn(
-    NgapConfig::o_cu().peers(["10.0.0.1:38412".parse()?, "10.0.1.1:38412".parse()?])
-        .retry(Backoff::exponential(Duration::from_millis(100), Duration::from_secs(10))))?;
-while let Some(ev) = events.recv().await {
-    match ev {
-        ClientEvent::Up { generation, .. } => client.send_pdu(&ng_setup_request, StreamSelect::NonUe).await?,
-        ClientEvent::Pdu { decoded, .. }   => { /* NG Setup Response, DL NAS Transport, … */ }
-        ClientEvent::Down { cause }        => eprintln!("N2 down: {cause}"),   // reconnect is automatic
-        ClientEvent::Invalid { error, .. } => { /* clause-10 reaction */ }
     }
 }
-// UE-associated traffic keeps one stream per UE (stream >= 1):
-client.send_pdu(&initial_ue_message, StreamSelect::Ue(ran_ue_ngap_id)).await?;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let once = args.iter().any(|a| a == "--once");
+    let addr = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map_or("127.0.0.1:38412", String::as_str);
+
+    let server = NgapServer::bind(NgapConfig::amf().local([addr.parse()?]))?;
+    println!("AMF listening on {:?}", server.local_addrs()?);
+    loop {
+        let gnb = server.accept().await?;
+        println!(
+            "NG-RAN node connected from {:?} ({} streams)",
+            gnb.peer().addrs,
+            gnb.peer().out_streams
+        );
+        if once {
+            serve(gnb, true).await;
+            return Ok(());
+        }
+        tokio::spawn(serve(gnb, false));
+    }
+}
 ```
+
+Admission is configured, not coded: `NgapConfig::amf().peer_allow_list(["10.0.0.0/8".parse()?]).max_associations(64)` makes `accept()`
+abort peers outside the list or beyond the limit before your code sees them.
+
+### 4. The O-CU: connect, set up, reconnect
+
+`crates/onwai-sctp-ngap/examples/ocu_client.rs` (`cargo run -p onwai-sctp-ngap --example ocu_client`; start it before or after the AMF):
+
+```rust
+//! The O-CU (CU-CP) side of N2: connect to the AMF, send NG Setup Request on every `Up`, print what comes back.
+//!
+//! `cargo run -p onwai-sctp-ngap --example ocu_client [amf-addr ...]`   (default 127.0.0.1:38412). Start `amf_server`
+//! first or later: the client keeps trying. Exits 0 after the NG Setup Response, 1 after 15 s without one.
+
+use std::time::Duration;
+
+use ngap_aper::BitString;
+use onwai_sctp::Backoff;
+use onwai_sctp_ngap::ngap::types::*;
+use onwai_sctp_ngap::{ClientEvent, ManagedClient, NgapConfig, StreamSelect};
+
+fn ng_setup_request() -> NgapPdu {
+    let plmn = PlmnIdentity(vec![0x00, 0xf1, 0x10]);
+    let slices = SliceSupportList(vec![SliceSupportItem::new(SNssai::new(Sst(vec![1])))]);
+    let mut request = NgSetupRequest::new(
+        GlobalRanNodeId::GlobalGnbId(GlobalGnbId::new(
+            plmn.clone(),
+            GnbId::GnbId(BitString::new(vec![0, 0, 0x40], 22).unwrap()),
+        )),
+        SupportedTaList(vec![SupportedTaItem::new(
+            Tac(vec![0, 0, 1]),
+            BroadcastPlmnList(vec![BroadcastPlmnItem::new(plmn, slices)]),
+        )]),
+        PagingDrx::V128,
+    );
+    request.ran_node_name = Some(RanNodeName("o-cu-1".into()));
+    NgapPdu::InitiatingMessage(InitiatingMessage::NgSetupRequest(request))
+}
+
+async fn run(amf: Vec<std::net::SocketAddr>) -> Result<bool, Box<dyn std::error::Error>> {
+    let cfg = NgapConfig::o_cu().peers(amf).retry(Backoff::exponential(
+        Duration::from_millis(100),
+        Duration::from_secs(5),
+    ));
+    let (client, mut events) = ManagedClient::spawn(cfg)?;
+
+    while let Some(event) = events.recv().await {
+        match event {
+            ClientEvent::Up { generation, peer } => {
+                // NG Setup is the first procedure after the TNL association is up: do it on every Up
+                println!(
+                    "up (generation {generation}) to {:?}, {} streams",
+                    peer.addrs, peer.out_streams
+                );
+                client
+                    .send_pdu(&ng_setup_request(), StreamSelect::NonUe)
+                    .await?;
+            }
+            ClientEvent::Pdu { decoded, stream } => {
+                println!("{} on stream {stream}", decoded.pdu.message_name());
+                if matches!(
+                    decoded.pdu,
+                    NgapPdu::SuccessfulOutcome(SuccessfulOutcome::NgSetupResponse(_))
+                ) {
+                    client.close();
+                    return Ok(true);
+                }
+            }
+            ClientEvent::ConnectFailed { attempts, error } => {
+                println!("attempt {attempts} failed: {error}")
+            }
+            ClientEvent::Down { generation, cause } => {
+                println!("down (generation {generation}): {cause:?}")
+            }
+            ClientEvent::Closed | ClientEvent::GaveUp { .. } => break,
+            other => println!("{other:?}"),
+        }
+    }
+    Ok(false)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut amf: Vec<std::net::SocketAddr> = std::env::args()
+        .skip(1)
+        .map(|a| a.parse())
+        .collect::<Result<_, _>>()?;
+    if amf.is_empty() {
+        amf.push("127.0.0.1:38412".parse()?);
+    }
+    match tokio::time::timeout(Duration::from_secs(15), run(amf)).await {
+        Ok(Ok(true)) => println!("NG Setup done"),
+        Ok(Ok(false)) | Err(_) => {
+            eprintln!("no NG Setup Response");
+            std::process::exit(1);
+        }
+        Ok(Err(e)) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+```
+
+UE-associated messages: `client.send_pdu(&pdu, StreamSelect::Ue(ran_ue_ngap_id))` keeps each UE on one stream >= 1 (`StreamPolicy`), and
+`client.current().map(|a| a.forget_ue(id))` releases the pin when the UE context ends. The AMF replies on the stream a request arrived on with
+`StreamSelect::Explicit(stream)`. `client.update_peers(new_addresses)` follows an AMF address change (38.413 clauses 8.7.2 / 8.7.3).
 
 ### 5. Handling faults
 
-`NgapEvent::Invalid` carries the `onwai_ngap::DecodeError` and the raw octets; `error.reaction()` tells you whether to answer
-with an Error Indication, the procedure's failure message, or nothing. The adapter never answers by itself. A broken
-association arrives as `AssociationLost` (AMF) or `Down` (CU-CP); the AMF drops the gNB's state, the CU-CP supervisor reconnects
-and announces the new `generation`.
+* `NgapEvent::Invalid { error, stream, raw }`: not a usable PDU. `error.reaction()` is what clause 10 requires (`ErrorIndication`,
+  `UnsuccessfulOutcome`, `LocalErrorHandling`, `Ignore`); `error.error_indication()` builds the message for you to fill in and send with
+  `send_pdu`. The adapter sends nothing itself, and the association stays up.
+* `NgapEvent::AssociationLost(cause)` (AMF) / `ClientEvent::Down { cause }` (O-CU): the signalling connection broke (38.413 clause 6).
+  The AMF drops its per-gNB state; the supervised client reconnects and reports `Up` with the next `generation`.
+* `NgapEvent::Restarted`: the peer restarted the association and lost its state; run NG Setup again.
+* `NgapEvent::ForeignPpid` / `TooLarge`: a message that is not NGAP / is above `max_message_len`; both are handed over, neither closes the association.
+* Errors from `send_pdu`: `NgapError::NotConnected` (supervised client is down), `Sctp(MessageTooLarge)` (bigger than the send buffer, see below),
+  `Sctp(InvalidStream)`, `Encode` (the PDU cannot be APER-encoded).
+
+Largest message: the kernel refuses a message bigger than the socket's send buffer, and `SO_SNDBUF` is capped by `net.core.wmem_max`
+(212 992 on the development host); `assoc.applied_options()?.send_buffer` shows what you got. NGAP PDUs are far smaller in practice
+(the largest sample, an Initial Context Setup Request, is 8.5 KB).
 
 ### 6. Inspecting traffic
 
 ```bash
-sudo tcpdump -i lo -w n2.pcap sctp          # then open in Wireshark, filter: ngap
+sudo tcpdump -i lo -w n2.pcap sctp          # then open it in Wireshark with the display filter: ngap
 ```
-Expect payload protocol identifier 60, NG Setup on stream 0, UE-associated messages on a stream ≥ 1.
+Expect payload protocol identifier 60, NG Setup on stream 0, UE-associated messages on a stream >= 1. (This check was **not** run while
+writing the repository: the development account has no capture rights. The PPID is checked against a raw `sctp-sys` peer instead, in both directions.)
 
 ### 7. Running the tests
 
 ```bash
-cargo test -p sctp-sys -p onwai-sctp -j2     # needs the kernel sctp module, no ONWAI_ngap
-cargo test -p onwai-sctp-ngap -j2            # fetches ONWAI_ngap (git, SSH) or uses the local override
+sudo modprobe sctp
+cargo test --workspace --all-features -j2    # 90 tests; the adapter's need SSH access to ONWAI_ngap (or the local override)
+cargo test -p sctp-sys -p onwai-sctp -j2     # no ONWAI_ngap needed
 ```
-Without the kernel module the tests print a skip message and pass; when `CI` is set they fail instead.
+Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with `CI` set they fail instead. More in `docs/testing.md`.
 
 ---
 
@@ -314,10 +603,19 @@ Without the kernel module the tests print a skip message and pass; when `CI` is 
       snapshot of the peer at establishment (`peer_info()` is infallible) and treats that case as "closed" (retried by `connect_with_retry`, skipped
       by `accept`); (b) `NgapEvent::Pdu` boxes the `Decoded` (a decoded PDU is large); (c) ONWAI_ngap is a git dependency pinned by `rev` over SSH
       (private repository); a local override goes in the git-ignored `.cargo/config.local.toml`.
-- [ ] **6. Examples, docs, CI** — `echo_*`, `amf_server`, `ocu_client`; `docs/*`; CI that loads the `sctp` module.
+- [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
+      this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
+      `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /
+      clippy / tests and both example pairs. **Not done:** a packet capture (needs root).
 
 ## Open items
 
-1. **TS 38.412 is not in `specs/TS_spec/`.** PPID 60, port 38412 and the stream rules are written from memory; verify them.
-2. The `onwai-ngap` git dependency needs repository access in CI (the repo may be private).
-3. Nothing is committed or pushed yet.
+1. **TS 38.412 is not in `specs/TS_spec/`.** PPID 60, port 38412, stream 0 for non-UE signalling and "who initiates" are written from
+   memory; the list to check is in `docs/ngap-transport-rules.md`.
+2. **CI has never run.** The `onwai-ngap` git dependency is a private repository: the workflow needs an SSH deploy key (secret
+   `ONWAI_NGAP_DEPLOY_KEY`, wired in `.github/workflows/ci.yml`), and the runner must be able to `modprobe sctp`.
+3. **No packet capture** (needs root): confirm PPID 60 and the streams in Wireshark once (`docs/testing.md`).
+4. Not implemented, by design: DTLS / SCTP-AUTH, one-to-many sockets, Windows / macOS, TNL association selection by weight.
+5. Possible later work: a cargo-fuzz target for `parse_notification`, SCTP over UDP (`encaps_port`), metrics hooks, a second example with
+   Initial UE Message and UE-associated stream use end to end.
+6. Nothing is pushed; `origin` is set to `git@github.com:Silent-Seb/ONWAI_sctp.git`.

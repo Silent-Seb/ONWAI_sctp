@@ -107,6 +107,15 @@ pub enum Error {
         /// Outbound streams negotiated.
         streams: u16,
     },
+    /// Every allowed connection attempt failed.
+    #[error("gave up after {attempts} attempt(s); last error: {source}")]
+    RetriesExhausted {
+        /// Attempts made.
+        attempts: u32,
+        /// The error of the last attempt.
+        #[source]
+        source: Box<Error>,
+    },
     /// An operation did not finish in time.
     #[error("timed out: {0}")]
     Timeout(&'static str),

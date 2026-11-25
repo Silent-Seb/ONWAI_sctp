@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-3 done (workspace skeleton, `sctp-sys`, config / notifications / socket options, async listener and association); steps 4-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
+> **Status: steps 0-4 done (skeleton, `sctp-sys`, config / notifications / socket options, async listener and association, reconnect); steps 5-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
 > surface and the intended API. The checklist at the end is the source of truth; the tutorial shows the **target API** and is
 > corrected as each step lands. Not committed, not pushed.
 
@@ -295,7 +295,11 @@ Without the kernel module the tests print a skip message and pass; when `CI` is 
       loopback (a closed port answers ABORT), so `connectx` multi-address behaviour is tested only with a multi-homed listener;
       (d) `accept` returns an owned `SctpAssociation` (wrap it in `Arc` to share) and `abort(self)` consumes it, because a one-to-one socket can only
       send an ABORT by being closed; `shutdown(&self)` is graceful (`SHUT_WR`) and polls the association state until closed or `shutdown_timeout`.
-- [ ] **4. Reconnect helper** — `Backoff`, `connect_with_retry`; paused-clock tests and a late-started listener.
+- [x] **4. Reconnect helper** — `Backoff` (exponential, factor, downward jitter so a delay never exceeds `max`, seedable, `max_attempts`, serde),
+      `BackoffState` (what the supervised client will walk) and `connect_with_retry` (configuration errors are never retried; `Error::RetriesExhausted`
+      keeps the last error). 8 tests: exact schedules, jitter bounds and reproducibility, a listener that appears 400 ms late is reached, and the
+      elapsed time of an exhausted run matches the schedule. Not done with tokio's paused clock: with real socket I/O pending it auto-advances
+      and fires `connect_timeout` spuriously, so the schedule is checked as pure data plus real (short) delays.
 - [ ] **5. `onwai-sctp-ngap`** — constants, stream policy, `NgapServer`, `NgapClient`, `ManagedClient`, `TnlaInfo`. End-to-end NG Setup with real
       `onwai-ngap` types, ONWAI_ngap hex vectors, invalid PDU, stream pinning, reconnect with a new generation.
 - [ ] **6. Examples, docs, CI** — `echo_*`, `amf_server`, `ocu_client`; `docs/*`; CI that loads the `sctp` module.

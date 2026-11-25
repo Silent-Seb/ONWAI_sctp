@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::error::ConfigError;
 
 #[cfg(feature = "serde")]
-mod ms {
+pub(crate) mod ms {
     //! `Duration` <-> integer milliseconds.
     use std::time::Duration;
 

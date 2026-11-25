@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-1 done (workspace skeleton, `sctp-sys`); steps 2-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
+> **Status: steps 0-2 done (workspace skeleton, `sctp-sys`, config / notifications / socket options); steps 3-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
 > surface and the intended API. The checklist at the end is the source of truth; the tutorial shows the **target API** and is
 > corrected as each step lands. Not committed, not pushed.
 
@@ -279,8 +279,11 @@ Without the kernel module the tests print a skip message and pass; when `CI` is 
       kernel and runs a multi-homed association (streams, PPID, partial delivery, notifications, shutdown, abort).
       Finding: on one-to-one sockets the kernel rejects `SCTP_ABORT` / `SCTP_EOF` in the send flags (`EINVAL`), so the wrapper will close
       gracefully with `shutdown(SHUT_WR)` and abort with `SO_LINGER` 0 + close (no abort cause can be sent that way).
-- [ ] **2. `onwai-sctp` pure parts** — config + builder + validation + `serde`, notification parser, ancillary-data build / parse, errors.
-      Unit tests on hand-built buffers; every truncation is an error or a value, never a panic.
+- [x] **2. `onwai-sctp` pure parts** — config + builder + validation + `serde`, notification parser, ancillary-data build / parse, errors.
+      Verified (20 tests): defaults pinned; 25 invalid values rejected; TOML / JSON round trip with `--features serde`; notifications parsed from
+      hand-built buffers, every truncation an error, 25,000 garbage inputs never panic; **every config row read back from the kernel**
+      (`SctpSocket::applied`). Finding: `SCTP_FRAGMENT_INTERLEAVE` is a plain `int` on Linux, not `sctp_assoc_value`. A failing option is
+      reported by name (`Error::SocketOption`). `cmsg.rs` from the plan was not needed: `sctp-sys` already builds `SCTP_SNDINFO` and parses `SCTP_RCVINFO`.
 - [ ] **3. `onwai-sctp` async I/O** — listener, association, reassembly, size cap, events. Loopback tests: PPID byte order, per-stream
       ordering, 1 MiB message, over-cap message, notifications, multi-homing, 50 associations, cancel-safety, back-pressure.
 - [ ] **4. Reconnect helper** — `Backoff`, `connect_with_retry`; paused-clock tests and a late-started listener.

@@ -8,7 +8,9 @@ holds the scope, the configuration table, the API the plan commits to and the st
 - `unsafe` lives only in `crates/sctp-sys` (`#![allow(unsafe_code)]`, every block with a `// SAFETY:` comment). `onwai-sctp` and
   `onwai-sctp-ngap` are `#![forbid(unsafe_code)]`.
 - No `libsctp` / `netinet/sctp.h`: constants and structs are written by hand from RFC 6458 and `/usr/include/linux/sctp.h`;
-  `sctp-sys/tests/abi.rs` compares them with the installed header.
+  `sctp-sys/tests/abi.rs` compares them with `tests/abi_golden.txt`, which `tools/dump_abi.sh` regenerates from the installed header with
+  a C compiler (`tools/dump_abi.c`). Add a constant or struct to **three** places: `consts.rs`/`types.rs`, `tools/dump_abi.c`, `tests/abi.rs`.
+- One-to-one sockets: `SCTP_ABORT`/`SCTP_EOF` in send flags give EINVAL. Graceful close = `shutdown(SHUT_WR)`, abort = `SO_LINGER` 0 + close.
 - Write the code from the RFCs and the kernel header; do not copy or translate other SCTP stacks. Do not mention the names
   of other 5G core projects in code, docs or commit messages (say "other public traces" if needed).
 - `onwai-sctp` is NGAP-agnostic; only `onwai-sctp-ngap` may depend on ONWAI_ngap (git dependency + local `[patch]`; no submodule).

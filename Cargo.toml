@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # added as each step starts using them
+libc = "0.2"
 
 [workspace.lints.rust]
 # `forbid` cannot be relaxed per crate; `sctp-sys` is the one crate that opts in with #![allow(unsafe_code)].

@@ -1,0 +1,218 @@
+const IPPROTO_SCTP 132
+const SCTP_FUTURE_ASSOC 0
+const SCTP_CURRENT_ASSOC 1
+const SCTP_ALL_ASSOC 2
+const SCTP_RTOINFO 0
+const SCTP_ASSOCINFO 1
+const SCTP_INITMSG 2
+const SCTP_NODELAY 3
+const SCTP_AUTOCLOSE 4
+const SCTP_PRIMARY_ADDR 6
+const SCTP_DISABLE_FRAGMENTS 8
+const SCTP_PEER_ADDR_PARAMS 9
+const SCTP_I_WANT_MAPPED_V4_ADDR 12
+const SCTP_MAXSEG 13
+const SCTP_STATUS 14
+const SCTP_GET_PEER_ADDR_INFO 15
+const SCTP_DELAYED_ACK_TIME 16
+const SCTP_FRAGMENT_INTERLEAVE 18
+const SCTP_PARTIAL_DELIVERY_POINT 19
+const SCTP_RECVRCVINFO 32
+const SCTP_RECVNXTINFO 33
+const SCTP_DEFAULT_SNDINFO 34
+const SCTP_REUSE_PORT 36
+const SCTP_SOCKOPT_BINDX_ADD 100
+const SCTP_SOCKOPT_BINDX_REM 101
+const SCTP_GET_PEER_ADDRS 108
+const SCTP_GET_LOCAL_ADDRS 109
+const SCTP_SOCKOPT_CONNECTX 110
+const SCTP_EVENT 127
+const SCTP_INIT 0
+const SCTP_SNDRCV 1
+const SCTP_SNDINFO 2
+const SCTP_RCVINFO 3
+const SCTP_NXTINFO 4
+const SCTP_UNORDERED 1
+const SCTP_ADDR_OVER 2
+const SCTP_ABORT 4
+const SCTP_SACK_IMMEDIATELY 8
+const SCTP_EOF 512
+const MSG_NOTIFICATION 32768
+const SCTP_BINDX_ADD_ADDR 1
+const SCTP_BINDX_REM_ADDR 2
+const SCTP_SN_TYPE_BASE 32768
+const SCTP_DATA_IO_EVENT 32768
+const SCTP_ASSOC_CHANGE 32769
+const SCTP_PEER_ADDR_CHANGE 32770
+const SCTP_SEND_FAILED 32771
+const SCTP_REMOTE_ERROR 32772
+const SCTP_SHUTDOWN_EVENT 32773
+const SCTP_PARTIAL_DELIVERY_EVENT 32774
+const SCTP_ADAPTATION_INDICATION 32775
+const SCTP_AUTHENTICATION_EVENT 32776
+const SCTP_SENDER_DRY_EVENT 32777
+const SCTP_STREAM_RESET_EVENT 32778
+const SCTP_ASSOC_RESET_EVENT 32779
+const SCTP_STREAM_CHANGE_EVENT 32780
+const SCTP_SEND_FAILED_EVENT 32781
+const SCTP_COMM_UP 0
+const SCTP_COMM_LOST 1
+const SCTP_RESTART 2
+const SCTP_SHUTDOWN_COMP 3
+const SCTP_CANT_STR_ASSOC 4
+const SCTP_ADDR_AVAILABLE 0
+const SCTP_ADDR_UNREACHABLE 1
+const SCTP_ADDR_REMOVED 2
+const SCTP_ADDR_ADDED 3
+const SCTP_ADDR_MADE_PRIM 4
+const SCTP_ADDR_CONFIRMED 5
+const SCTP_ADDR_POTENTIALLY_FAILED 6
+const SCTP_DATA_UNSENT 0
+const SCTP_DATA_SENT 1
+const SCTP_PARTIAL_DELIVERY_ABORTED 0
+const SPP_HB_ENABLE 1
+const SPP_HB_DISABLE 2
+const SPP_HB_DEMAND 4
+const SPP_PMTUD_ENABLE 8
+const SPP_PMTUD_DISABLE 16
+const SPP_SACKDELAY_ENABLE 32
+const SPP_SACKDELAY_DISABLE 64
+const SPP_HB_TIME_IS_ZERO 128
+const SPP_IPV6_FLOWLABEL 256
+const SPP_DSCP 512
+const SCTP_EMPTY 0
+const SCTP_CLOSED 1
+const SCTP_COOKIE_WAIT 2
+const SCTP_COOKIE_ECHOED 3
+const SCTP_ESTABLISHED 4
+const SCTP_SHUTDOWN_PENDING 5
+const SCTP_SHUTDOWN_SENT 6
+const SCTP_SHUTDOWN_RECEIVED 7
+const SCTP_SHUTDOWN_ACK_SENT 8
+const SCTP_INACTIVE 0
+const SCTP_PF 1
+const SCTP_ACTIVE 2
+const SCTP_UNCONFIRMED 3
+size sctp_initmsg 8
+offset sctp_initmsg sinit_num_ostreams 0
+offset sctp_initmsg sinit_max_instreams 2
+offset sctp_initmsg sinit_max_attempts 4
+offset sctp_initmsg sinit_max_init_timeo 6
+size sctp_sndinfo 16
+offset sctp_sndinfo snd_sid 0
+offset sctp_sndinfo snd_flags 2
+offset sctp_sndinfo snd_ppid 4
+offset sctp_sndinfo snd_context 8
+offset sctp_sndinfo snd_assoc_id 12
+size sctp_rcvinfo 28
+offset sctp_rcvinfo rcv_sid 0
+offset sctp_rcvinfo rcv_ssn 2
+offset sctp_rcvinfo rcv_flags 4
+offset sctp_rcvinfo rcv_ppid 8
+offset sctp_rcvinfo rcv_tsn 12
+offset sctp_rcvinfo rcv_cumtsn 16
+offset sctp_rcvinfo rcv_context 20
+offset sctp_rcvinfo rcv_assoc_id 24
+size sctp_event 8
+offset sctp_event se_assoc_id 0
+offset sctp_event se_type 4
+offset sctp_event se_on 6
+size sctp_rtoinfo 16
+offset sctp_rtoinfo srto_assoc_id 0
+offset sctp_rtoinfo srto_initial 4
+offset sctp_rtoinfo srto_max 8
+offset sctp_rtoinfo srto_min 12
+size sctp_assocparams 20
+offset sctp_assocparams sasoc_assoc_id 0
+offset sctp_assocparams sasoc_asocmaxrxt 4
+offset sctp_assocparams sasoc_number_peer_destinations 6
+offset sctp_assocparams sasoc_peer_rwnd 8
+offset sctp_assocparams sasoc_local_rwnd 12
+offset sctp_assocparams sasoc_cookie_life 16
+size sctp_paddrparams 156
+offset sctp_paddrparams spp_assoc_id 0
+offset sctp_paddrparams spp_address 4
+offset sctp_paddrparams spp_hbinterval 132
+offset sctp_paddrparams spp_pathmaxrxt 136
+offset sctp_paddrparams spp_pathmtu 138
+offset sctp_paddrparams spp_sackdelay 142
+offset sctp_paddrparams spp_flags 146
+offset sctp_paddrparams spp_ipv6_flowlabel 150
+offset sctp_paddrparams spp_dscp 154
+size sctp_paddrinfo 152
+offset sctp_paddrinfo spinfo_assoc_id 0
+offset sctp_paddrinfo spinfo_address 4
+offset sctp_paddrinfo spinfo_state 132
+offset sctp_paddrinfo spinfo_cwnd 136
+offset sctp_paddrinfo spinfo_srtt 140
+offset sctp_paddrinfo spinfo_rto 144
+offset sctp_paddrinfo spinfo_mtu 148
+size sctp_status 176
+offset sctp_status sstat_assoc_id 0
+offset sctp_status sstat_state 4
+offset sctp_status sstat_rwnd 8
+offset sctp_status sstat_unackdata 12
+offset sctp_status sstat_penddata 14
+offset sctp_status sstat_instrms 16
+offset sctp_status sstat_outstrms 18
+offset sctp_status sstat_fragmentation_point 20
+offset sctp_status sstat_primary 24
+size sctp_sack_info 12
+offset sctp_sack_info sack_assoc_id 0
+offset sctp_sack_info sack_delay 4
+offset sctp_sack_info sack_freq 8
+size sctp_assoc_value 8
+offset sctp_assoc_value assoc_id 0
+offset sctp_assoc_value assoc_value 4
+size sctp_prim 132
+offset sctp_prim ssp_assoc_id 0
+offset sctp_prim ssp_addr 4
+size sctp_assoc_change 20
+offset sctp_assoc_change sac_type 0
+offset sctp_assoc_change sac_flags 2
+offset sctp_assoc_change sac_length 4
+offset sctp_assoc_change sac_state 8
+offset sctp_assoc_change sac_error 10
+offset sctp_assoc_change sac_outbound_streams 12
+offset sctp_assoc_change sac_inbound_streams 14
+offset sctp_assoc_change sac_assoc_id 16
+size sctp_paddr_change 148
+offset sctp_paddr_change spc_type 0
+offset sctp_paddr_change spc_flags 2
+offset sctp_paddr_change spc_length 4
+offset sctp_paddr_change spc_aaddr 8
+offset sctp_paddr_change spc_state 136
+offset sctp_paddr_change spc_error 140
+offset sctp_paddr_change spc_assoc_id 144
+size sctp_remote_error 16
+offset sctp_remote_error sre_type 0
+offset sctp_remote_error sre_flags 2
+offset sctp_remote_error sre_length 4
+offset sctp_remote_error sre_error 8
+offset sctp_remote_error sre_assoc_id 12
+size sctp_send_failed_event 32
+offset sctp_send_failed_event ssf_type 0
+offset sctp_send_failed_event ssf_flags 2
+offset sctp_send_failed_event ssf_length 4
+offset sctp_send_failed_event ssf_error 8
+offset sctp_send_failed_event ssfe_info 12
+offset sctp_send_failed_event ssf_assoc_id 28
+size sctp_shutdown_event 12
+offset sctp_shutdown_event sse_type 0
+offset sctp_shutdown_event sse_flags 2
+offset sctp_shutdown_event sse_length 4
+offset sctp_shutdown_event sse_assoc_id 8
+size sctp_adaptation_event 16
+offset sctp_adaptation_event sai_type 0
+offset sctp_adaptation_event sai_flags 2
+offset sctp_adaptation_event sai_length 4
+offset sctp_adaptation_event sai_adaptation_ind 8
+offset sctp_adaptation_event sai_assoc_id 12
+size sctp_pdapi_event 24
+offset sctp_pdapi_event pdapi_type 0
+offset sctp_pdapi_event pdapi_flags 2
+offset sctp_pdapi_event pdapi_length 4
+offset sctp_pdapi_event pdapi_indication 8
+offset sctp_pdapi_event pdapi_assoc_id 12
+offset sctp_pdapi_event pdapi_stream 16
+offset sctp_pdapi_event pdapi_seq 20

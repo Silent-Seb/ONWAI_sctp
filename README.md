@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: step 0 done (workspace skeleton); steps 1-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
+> **Status: steps 0-1 done (workspace skeleton, `sctp-sys`); steps 2-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
 > surface and the intended API. The checklist at the end is the source of truth; the tutorial shows the **target API** and is
 > corrected as each step lands. Not committed, not pushed.
 
@@ -273,8 +273,12 @@ Without the kernel module the tests print a skip message and pass; when `CI` is 
 ## Implementation steps
 
 - [x] **0. Bootstrap** — workspace, toolchain pin, lints, LICENSE / NOTICE, `.gitignore`, `.cargo/config.toml.example`, CLAUDE.md, CI skeleton.
-- [ ] **1. `sctp-sys`** — constants, `repr(C)` structs, address packing, `socket` / `bindx` / `connectx` / `sendmsg` / `recvmsg` /
-      `getsockopt` / `setsockopt` / `getpaddrs` / `getladdrs`. Verified by an ABI test against `linux/sctp.h` and a kernel round-trip of every struct.
+- [x] **1. `sctp-sys`** — constants, `repr(C)` structs, address packing, `socket` / `bindx` / `connectx` / `sendmsg` / `recvmsg` /
+      `getsockopt` / `setsockopt` / `getpaddrs` / `getladdrs`. Verified: `tests/abi.rs` compares 90 constants and 19 structure sizes / 110 field offsets with a table produced from the real
+      `linux/sctp.h` (`tools/dump_abi.sh`, needs a C compiler only to regenerate); `tests/kernel.rs` round-trips the option structures through the
+      kernel and runs a multi-homed association (streams, PPID, partial delivery, notifications, shutdown, abort).
+      Finding: on one-to-one sockets the kernel rejects `SCTP_ABORT` / `SCTP_EOF` in the send flags (`EINVAL`), so the wrapper will close
+      gracefully with `shutdown(SHUT_WR)` and abort with `SO_LINGER` 0 + close (no abort cause can be sent that way).
 - [ ] **2. `onwai-sctp` pure parts** — config + builder + validation + `serde`, notification parser, ancillary-data build / parse, errors.
       Unit tests on hand-built buffers; every truncation is an error or a value, never a panic.
 - [ ] **3. `onwai-sctp` async I/O** — listener, association, reassembly, size cap, events. Loopback tests: PPID byte order, per-stream

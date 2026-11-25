@@ -106,6 +106,7 @@ pub struct SctpAssociation {
     out_streams: u16,
     in_streams: u16,
     assoc_id: i32,
+    info: PeerInfo,
     rx: Mutex<RxState>,
 }
 
@@ -118,12 +119,29 @@ impl std::fmt::Debug for RxState {
 impl SctpAssociation {
     /// Wrap an established association's descriptor (used by the listener and by `connect`).
     pub(crate) fn from_established(fd: OwnedFd, family: Family, cfg: &SctpConfig) -> Result<Self> {
-        let status = sys::getsockopt(fd.as_fd(), SOL_SCTP, SCTP_STATUS, SctpStatus::default())?;
+        // The peer may already have aborted (an AMF refusing us right after the handshake): the kernel then has no
+        // association to describe and answers EINVAL / ENOTCONN, which is "closed", not a failure of ours.
+        let gone = |e: std::io::Error| {
+            if matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOTCONN)) {
+                Error::Closed
+            } else {
+                classify_io(e)
+            }
+        };
+        let status = sys::getsockopt(fd.as_fd(), SOL_SCTP, SCTP_STATUS, SctpStatus::default())
+            .map_err(gone)?;
         let (out_streams, in_streams, assoc_id) = (
             status.sstat_outstrms,
             status.sstat_instrms,
             status.sstat_assoc_id,
         );
+        let info = PeerInfo {
+            primary: sys::peer_addr(fd.as_fd()).map_err(gone)?,
+            addrs: sys::peer_addrs(fd.as_fd()).map_err(gone)?,
+            assoc_id,
+            out_streams,
+            in_streams,
+        };
         Ok(Self {
             fd: sctp_sys::reactor::register(fd, Interest::READABLE | Interest::WRITABLE)?,
             family,
@@ -132,6 +150,7 @@ impl SctpAssociation {
             out_streams,
             in_streams,
             assoc_id,
+            info,
             rx: Mutex::new(RxState {
                 scratch: vec![0u8; RECV_CHUNK].into_boxed_slice(),
                 re: Reassembler::new(cfg.max_message_len),
@@ -297,15 +316,10 @@ impl SctpAssociation {
     pub fn primary_peer(&self) -> Result<SocketAddr> {
         Ok(sys::peer_addr(self.fd.get_ref().as_fd())?)
     }
-    /// Peer description (primary and all addresses, streams, id).
-    pub fn peer_info(&self) -> Result<PeerInfo> {
-        Ok(PeerInfo {
-            primary: self.primary_peer()?,
-            addrs: self.peer_addrs()?,
-            assoc_id: self.assoc_id,
-            out_streams: self.out_streams,
-            in_streams: self.in_streams,
-        })
+    /// The peer as it was when the association came up: primary and all addresses, streams, id. A snapshot taken at
+    /// establishment, so it cannot fail; use [`SctpAssociation::peer_addrs`] for the live address list.
+    pub fn peer_info(&self) -> &PeerInfo {
+        &self.info
     }
 
     /// `SCTP_STATUS`.

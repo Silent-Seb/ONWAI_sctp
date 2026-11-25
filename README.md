@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-4 done (skeleton, `sctp-sys`, config / notifications / socket options, async listener and association, reconnect); steps 5-6 are plan.** This README fixes the scope, the repository skeleton, the configuration
+> **Status: steps 0-5 done (skeleton, `sctp-sys`, config / notifications / socket options, async listener and association, reconnect, NGAP adapter); step 6 (examples, docs, CI) is open.** This README fixes the scope, the repository skeleton, the configuration
 > surface and the intended API. The checklist at the end is the source of truth; the tutorial shows the **target API** and is
 > corrected as each step lands. Not committed, not pushed.
 
@@ -38,7 +38,8 @@ The code is written from the protocol documents and the kernel header, not trans
 ```
 ONWAI_sctp/
 ├── Cargo.toml  rust-toolchain.toml  rustfmt.toml       workspace; toolchain pinned to 1.100.0 like ONWAI_ngap
-├── .cargo/config.toml.example                          local [patch] to ../ONWAI_ngap (copy to config.toml; git-ignored)
+├── .cargo/config.toml                                  git-fetch-with-cli (ONWAI_ngap is private) + optional local override
+├── .cargo/config.local.toml.example                    [patch] to a sibling ../ONWAI_ngap (copy to config.local.toml; git-ignored)
 ├── README.md  CLAUDE.md  LICENSE  NOTICE.md
 ├── .github/workflows/ci.yml                            fmt, clippy -D warnings, tests (loads the sctp module on the runner)
 ├── docs/
@@ -97,9 +98,10 @@ generated crate.
 - Linux with the SCTP kernel module: `sudo modprobe sctp` (Ubuntu may need `sudo apt install linux-modules-extra-$(uname -r)`).
   Creating an SCTP socket needs no root.
 - Rust 1.100.0 (pinned by `rust-toolchain.toml`).
-- For `onwai-sctp-ngap`: a checkout of ONWAI_ngap next to this repo, wired in with
-  `cp .cargo/config.toml.example .cargo/config.toml` (a `[patch]` to `../ONWAI_ngap/crates/onwai-ngap`). Without it Cargo uses the
-  pinned git revision.
+- For `onwai-sctp-ngap`: SSH access to the (private) ONWAI_ngap repository: Cargo fetches the pinned revision with the `git` command
+  (`net.git-fetch-with-cli` in `.cargo/config.toml`). To build against a sibling checkout instead, copy
+  `.cargo/config.local.toml.example` to `.cargo/config.local.toml` (git-ignored; it patches `../ONWAI_ngap/crates/*`); Cargo then rewrites
+  `Cargo.lock`, which must not be committed.
 - Low-memory hosts: build with `-j2`; only the NGAP adapter pulls the generated `ngap-types` (about 660 MB peak to type-check).
 
 ---
@@ -264,7 +266,7 @@ Expect payload protocol identifier 60, NG Setup on stream 0, UE-associated messa
 
 ```bash
 cargo test -p sctp-sys -p onwai-sctp -j2     # needs the kernel sctp module, no ONWAI_ngap
-cargo test -p onwai-sctp-ngap -j2            # needs ../ONWAI_ngap (see .cargo/config.toml.example)
+cargo test -p onwai-sctp-ngap -j2            # fetches ONWAI_ngap (git, SSH) or uses the local override
 ```
 Without the kernel module the tests print a skip message and pass; when `CI` is set they fail instead.
 
@@ -272,7 +274,7 @@ Without the kernel module the tests print a skip message and pass; when `CI` is 
 
 ## Implementation steps
 
-- [x] **0. Bootstrap** — workspace, toolchain pin, lints, LICENSE / NOTICE, `.gitignore`, `.cargo/config.toml.example`, CLAUDE.md, CI skeleton.
+- [x] **0. Bootstrap** — workspace, toolchain pin, lints, LICENSE / NOTICE, `.gitignore`, `.cargo/config.toml`, CLAUDE.md, CI skeleton.
 - [x] **1. `sctp-sys`** — constants, `repr(C)` structs, address packing, `socket` / `bindx` / `connectx` / `sendmsg` / `recvmsg` /
       `getsockopt` / `setsockopt` / `getpaddrs` / `getladdrs`. Verified: `tests/abi.rs` compares 90 constants and 19 structure sizes / 110 field offsets with a table produced from the real
       `linux/sctp.h` (`tools/dump_abi.sh`, needs a C compiler only to regenerate); `tests/kernel.rs` round-trips the option structures through the
@@ -300,8 +302,18 @@ Without the kernel module the tests print a skip message and pass; when `CI` is 
       keeps the last error). 8 tests: exact schedules, jitter bounds and reproducibility, a listener that appears 400 ms late is reached, and the
       elapsed time of an exhausted run matches the schedule. Not done with tokio's paused clock: with real socket I/O pending it auto-advances
       and fires `connect_timeout` spuriously, so the schedule is checked as pure data plus real (short) delays.
-- [ ] **5. `onwai-sctp-ngap`** — constants, stream policy, `NgapServer`, `NgapClient`, `ManagedClient`, `TnlaInfo`. End-to-end NG Setup with real
-      `onwai-ngap` types, ONWAI_ngap hex vectors, invalid PDU, stream pinning, reconnect with a new generation.
+- [x] **5. `onwai-sctp-ngap`** — constants, `StreamPolicy` / `UeStreamMap`, `NgapConfig` (serde, `Cidr` allow-list), `NgapAssociation`
+      (`send_pdu` / `send_raw` / `recv_pdu`, `NgapEvent`, `TnlaInfo`), `NgapServer` (allow-list, `max_associations`, registry, `close_association`),
+      `NgapClient`, `ManagedClient` (`Up { generation }` / `Down` / `GaveUp`, `update_peers`, `close`). 28 tests (real `onwai-ngap` over real SCTP):
+      NG Setup O-CU -> AMF -> O-CU; 13 sample PDUs (copied from ONWAI_ngap's `testdata`, up to 8.5 KB) decode and re-encode byte-identically after
+      the transport; garbage and truncated PDUs arrive as `Invalid` with their clause-10 reaction and the association survives; one stream per UE
+      (>= 1) and stream 0 for non-UE; one negotiated stream means everything on 0; foreign PPID; loss reported once (abort -> `CommLost`,
+      graceful -> `PeerShutdown`); refused peers never reach `accept`; the supervised client reconnects with a new generation, follows
+      `update_peers`, runs out of retries, closes.
+      Findings: (a) a peer that aborts right after the handshake makes the kernel answer `EINVAL` to `SCTP_STATUS`; `SctpAssociation` now takes a
+      snapshot of the peer at establishment (`peer_info()` is infallible) and treats that case as "closed" (retried by `connect_with_retry`, skipped
+      by `accept`); (b) `NgapEvent::Pdu` boxes the `Decoded` (a decoded PDU is large); (c) ONWAI_ngap is a git dependency pinned by `rev` over SSH
+      (private repository); a local override goes in the git-ignored `.cargo/config.local.toml`.
 - [ ] **6. Examples, docs, CI** — `echo_*`, `amf_server`, `ocu_client`; `docs/*`; CI that loads the `sctp` module.
 
 ## Open items

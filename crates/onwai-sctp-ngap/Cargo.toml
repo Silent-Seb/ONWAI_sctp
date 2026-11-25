@@ -8,5 +8,24 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# configuration structs implement Serialize/Deserialize (durations as milliseconds)
+serde = ["dep:serde", "onwai-sctp/serde"]
+
+[dependencies]
+onwai-sctp = { path = "../onwai-sctp" }
+onwai-ngap = { git = "ssh://git@github.com/Silent-Seb/ONWAI_ngap.git", rev = "4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae" }
+bytes.workspace = true
+thiserror.workspace = true
+serde = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+sctp-sys = { path = "../sctp-sys" }
+ngap-aper = { git = "ssh://git@github.com/Silent-Seb/ONWAI_ngap.git", rev = "4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae" }
+serde_json.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
 [lints]
 workspace = true

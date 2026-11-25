@@ -3,6 +3,6 @@
 .idea/
 .vscode/
 *.swp
-# local [patch] to ../ONWAI_ngap (copy .cargo/config.toml.example)
-/.cargo/config.toml
+# local overrides (copy .cargo/config.local.toml.example)
+/.cargo/config.local.toml
 *.pcap

@@ -50,11 +50,16 @@ impl SctpListener {
         loop {
             let mut guard = self.fd.readable().await?;
             match guard.try_io(|fd| sys::accept(fd.get_ref().as_fd())) {
-                Ok(Ok(new)) => {
-                    let assoc = SctpAssociation::from_established(new, self.family, &self.cfg)?;
-                    let info = assoc.peer_info()?;
-                    return Ok((assoc, info));
-                }
+                Ok(Ok(new)) => match SctpAssociation::from_established(new, self.family, &self.cfg)
+                {
+                    Ok(assoc) => {
+                        let info = assoc.peer_info().clone();
+                        return Ok((assoc, info));
+                    }
+                    // the peer aborted right after the handshake: nothing to hand out, wait for the next one
+                    Err(e) if e.is_closed() => continue,
+                    Err(e) => return Err(e),
+                },
                 // the peer gave up between the handshake and accept(2): keep waiting
                 Ok(Err(e))
                     if matches!(

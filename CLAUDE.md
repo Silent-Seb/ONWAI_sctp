@@ -13,7 +13,10 @@ holds the scope, the configuration table, the API the plan commits to and the st
 - One-to-one sockets: `SCTP_ABORT`/`SCTP_EOF` in send flags give EINVAL. Graceful close = `shutdown(SHUT_WR)`, abort = `SO_LINGER` 0 + close.
 - Write the code from the RFCs and the kernel header; do not copy or translate other SCTP stacks. Do not mention the names
   of other 5G core projects in code, docs or commit messages (say "other public traces" if needed).
-- `onwai-sctp` is NGAP-agnostic; only `onwai-sctp-ngap` may depend on ONWAI_ngap (git dependency + local `[patch]`; no submodule).
+- `onwai-sctp` is NGAP-agnostic; only `onwai-sctp-ngap` may depend on ONWAI_ngap: a git dependency pinned by `rev` over SSH (the repo is
+  private; `.cargo/config.toml` sets `git-fetch-with-cli`), no submodule. A local override lives in the git-ignored
+  `.cargo/config.local.toml` (see the `.example`); it rewrites `Cargo.lock`, so never commit the lock produced under it. Bump the `rev` in
+  `crates/onwai-sctp-ngap/Cargo.toml` (both the dependency and the dev-dependency) when ONWAI_ngap changes.
 - The specs are not vendored. TS 38.412 is not in `/home/sebastian/workspace/specs/TS_spec/`: any rule taken from it is marked
   **verify** in code docs and in README.
 - PPID is host order in the API; the wrapper converts (kernel treats it as an opaque network-order word).

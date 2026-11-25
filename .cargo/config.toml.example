@@ -1,4 +1,0 @@
-# Copy to `.cargo/config.toml` (git-ignored) to build `onwai-sctp-ngap` against the sibling checkout of ONWAI_ngap
-# instead of the pinned git revision. Adjust the path if the two repositories are not side by side.
-[patch."https://github.com/Silent-Seb/ONWAI_ngap"]
-onwai-ngap = { path = "../ONWAI_ngap/crates/onwai-ngap" }

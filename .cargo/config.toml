@@ -1,0 +1,10 @@
+# Committed project configuration.
+
+# Optional, git-ignored local overrides: copy `config.local.toml.example` to `config.local.toml` to build against a
+# sibling checkout of ONWAI_ngap instead of the pinned revision.
+include = [{ path = "config.local.toml", optional = true }]
+
+# `onwai-sctp-ngap` depends on ONWAI_ngap through a git URL (the repository is private, so Cargo has to use the `git`
+# command with your SSH key rather than its built-in client).
+[net]
+git-fetch-with-cli = true

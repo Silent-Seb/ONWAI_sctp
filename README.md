@@ -5,7 +5,7 @@ associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establi
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
 > **Status: steps 0-6 done.** 90 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run end to end.
-> Committed locally, **not pushed**: the CI workflow has never run. Not done: a packet capture of the wire (needs root).
+> Pushed to `origin/main`; the CI workflow has never run. A loopback packet capture of the example pair was checked on 2026-11-27 (see tutorial step 6).
 > Rules that come from TS 38.412, which is not in the local spec folder, are marked **verify**.
 
 **Scope:** Linux kernel SCTP (one-to-one sockets), multi-homing, multi-streaming, typed notifications, async on tokio, and an
@@ -545,10 +545,17 @@ Largest message: the kernel refuses a message bigger than the socket's send buff
 ### 6. Inspecting traffic
 
 ```bash
-sudo tcpdump -i lo -w n2.pcap sctp          # then open it in Wireshark with the display filter: ngap
+dumpcap -i lo -f sctp -w n2.pcap            # no root if you are in the `wireshark` group; or: sudo tcpdump -i lo -w n2.pcap sctp
 ```
-Expect payload protocol identifier 60, NG Setup on stream 0, UE-associated messages on a stream >= 1. (This check was **not** run while
-writing the repository: the development account has no capture rights. The PPID is checked against a raw `sctp-sys` peer instead, in both directions.)
+Then open `n2.pcap` in Wireshark with the display filter `ngap`. Expect payload protocol identifier 60, NG Setup on stream 0,
+UE-associated messages on a stream >= 1.
+
+Checked on 2026-11-27 with the `amf_server` / `ocu_client` pair on `lo` (11 packets): INIT / INIT-ACK negotiate 8 outbound and 8 inbound
+streams; the O-CU's DATA chunk (53 bytes) and the AMF's answer (47 bytes) are both **PPID 60, stream 0, SSN 0, ordered**; they begin with
+`00 15` (initiatingMessage, procedure code 21, NG Setup) and `20 15` (successfulOutcome, procedure code 21); the AMF then closes with
+SHUTDOWN / SHUTDOWN-ACK / SHUTDOWN-COMPLETE. The chunks were decoded with a small throw-away script, not with the Wireshark `ngap` dissector
+(`tshark` was not installed), and these examples send no UE-associated message, so "stream >= 1 for UEs" is still covered only by the
+`e2e` test, not by a capture.
 
 ### 7. Running the tests
 
@@ -606,7 +613,7 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /
-      clippy / tests and both example pairs. **Not done:** a packet capture (needs root).
+      clippy / tests and both example pairs. A packet capture of the NG Setup exchange was checked afterwards (2026-11-27, tutorial step 6).
 
 ## Open items
 
@@ -614,7 +621,8 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
    memory; the list to check is in `docs/ngap-transport-rules.md`.
 2. **CI has never run.** The `onwai-ngap` git dependency is a private repository: the workflow needs an SSH deploy key (secret
    `ONWAI_NGAP_DEPLOY_KEY`, wired in `.github/workflows/ci.yml`), and the runner must be able to `modprobe sctp`.
-3. **No packet capture** (needs root): confirm PPID 60 and the streams in Wireshark once (`docs/testing.md`).
+3. **Packet capture:** the NG Setup exchange was captured and hand-decoded (PPID 60, stream 0). Still to do: open a capture in the Wireshark `ngap`
+   dissector, and capture UE-associated traffic on a stream >= 1 (needs an example that sends an Initial UE Message).
 4. Not implemented, by design: DTLS / SCTP-AUTH, one-to-many sockets, Windows / macOS, TNL association selection by weight.
 5. Possible later work: a cargo-fuzz target for `parse_notification`, SCTP over UDP (`encaps_port`), metrics hooks, a second example with
    Initial UE Message and UE-associated stream use end to end.

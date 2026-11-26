@@ -40,8 +40,11 @@ test wraps its body in a 20 s timeout, so a bug fails fast instead of hanging.
 ## Looking at the wire
 
 ```bash
-sudo tcpdump -i lo -w n2.pcap sctp                     # then: cargo run -p onwai-sctp-ngap --example amf_server / ocu_client
+dumpcap -i lo -f sctp -w n2.pcap                       # then: cargo run -p onwai-sctp-ngap --example amf_server / ocu_client
 ```
+
+`dumpcap` (Wireshark) runs without root for members of the `wireshark` group; `sudo tcpdump -i lo -w n2.pcap sctp` does the same with root.
+Stop the capture with Ctrl-C. The file is classic nanosecond pcap when written with `-P`, pcapng otherwise.
 
 Open the capture in Wireshark with the display filter `ngap`: the DATA chunks must show payload protocol identifier 60,
 NG Setup on stream 0 and UE-associated messages on a stream >= 1.

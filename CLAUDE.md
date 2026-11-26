@@ -21,6 +21,7 @@ holds the scope, the configuration table, the API the plan commits to and the st
   **verify** in code docs and in README.
 - PPID is host order in the API; the wrapper converts (kernel treats it as an opaque network-order word).
 - Tests need the kernel `sctp` module: they print a skip message and pass without it, and **fail when `CI` is set**.
-- Dev host has ~1.85 GB RAM: build with `-j2`. `onwai-sctp-ngap` pulls the generated `ngap-types` (~660 MB to type-check).
+- `onwai-sctp-ngap` pulls the generated `ngap-types` (~660 MB to type-check). The old dev host had 1.85 GB RAM and needed `-j2`; the current one
+  (30 GB, 14 cores, since 2026-11-27) does not, but keep `-j2` in mind when working on a small machine.
 - Before each commit: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -j2 -- -D warnings`, `cargo test --workspace --all-features -j2`.
 - Commit trailer: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.

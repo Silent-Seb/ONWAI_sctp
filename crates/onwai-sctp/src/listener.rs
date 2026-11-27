@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, OwnedFd};
+use std::time::Duration;
 
 use sctp_sys::sys::{self, Family};
 use tokio::io::Interest;
@@ -11,6 +12,9 @@ use crate::assoc::{PeerInfo, SctpAssociation};
 use crate::config::SctpConfig;
 use crate::error::{ConfigError, Error, Result};
 use crate::socket::SctpSocket;
+
+/// How long `accept` waits after a resource shortage before it tries again.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// A listening socket bound to `cfg.local` (all addresses, one port).
 #[derive(Debug)]
@@ -46,6 +50,10 @@ impl SctpListener {
     }
 
     /// Wait for the next association.
+    ///
+    /// Running out of descriptors or memory (`EMFILE`, `ENFILE`, `ENOMEM`, `ENOBUFS`) is not the end of the listener:
+    /// the call pauses briefly and tries again, so `loop { listener.accept().await? }` survives a short shortage. Other
+    /// errors are returned.
     pub async fn accept(&self) -> Result<(SctpAssociation, PeerInfo)> {
         loop {
             let mut guard = self.fd.readable().await?;
@@ -69,9 +77,40 @@ impl SctpListener {
                 {
                     continue;
                 }
+                Ok(Err(e)) if is_transient_accept_error(&e) => {
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                }
                 Ok(Err(e)) => return Err(Error::Io(e)),
                 Err(_would_block) => continue,
             }
+        }
+    }
+}
+
+/// Errors of `accept(2)` that come from a shortage the system may recover from.
+fn is_transient_accept_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EMFILE) | Some(libc::ENFILE) | Some(libc::ENOMEM) | Some(libc::ENOBUFS)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_resource_shortages_are_waited_out() {
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM, libc::ENOBUFS] {
+            assert!(is_transient_accept_error(
+                &std::io::Error::from_raw_os_error(errno)
+            ));
+        }
+        for errno in [libc::EBADF, libc::EINVAL, libc::EPERM] {
+            assert!(!is_transient_accept_error(
+                &std::io::Error::from_raw_os_error(errno)
+            ));
         }
     }
 }

@@ -9,11 +9,17 @@ use bytes::Bytes;
 use onwai_ngap::{DecodeError, Decoded, NgapPdu};
 use onwai_sctp::{Notification, PeerInfo, SctpAssociation, connect_with_retry};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::association::{LostCause, NgapAssociation, NgapEvent};
 use crate::config::NgapConfig;
 use crate::error::NgapError;
 use crate::streams::StreamSelect;
+
+/// An association that stayed up at least this long counts as a success: only then does the back-off start over.
+/// One that is lost sooner (an AMF that accepts and immediately aborts, for instance because the peer is not allowed)
+/// keeps stepping the back-off forward, so a refused O-CU slows down instead of reconnecting ten times a second.
+const STABLE_AFTER: Duration = Duration::from_secs(5);
 
 /// One-shot connection.
 #[derive(Debug)]
@@ -114,7 +120,9 @@ struct Shared {
 }
 
 /// A supervised O-CU connection: connects, reports `Up { generation }` / `Down`, and reconnects with the configured
-/// back-off whenever the association is lost. Cloning gives another handle to the same connection; dropping the last
+/// back-off whenever the association is lost. The back-off starts over only after an association has stayed up for
+/// five seconds; losses sooner than that count as failed attempts, so they also use up `max_attempts` (then
+/// `GaveUp`). Cloning gives another handle to the same connection; dropping the last
 /// handle closes it.
 #[derive(Clone)]
 pub struct ManagedClient {
@@ -246,13 +254,15 @@ async fn supervise(
             Ok(a) => a,
             Err(e) => {
                 failures += 1;
-                if tx
-                    .send(ClientEvent::ConnectFailed {
+                if !emit(
+                    &tx,
+                    &ctl,
+                    ClientEvent::ConnectFailed {
                         attempts: failures,
                         error: e.to_string(),
-                    })
-                    .await
-                    .is_err()
+                    },
+                )
+                .await
                 {
                     break;
                 }
@@ -260,19 +270,25 @@ async fn supervise(
                     e,
                     onwai_sctp::Error::Config(_) | onwai_sctp::Error::KernelSctpUnavailable(_)
                 ) {
-                    let _ = tx
-                        .send(ClientEvent::GaveUp {
+                    emit(
+                        &tx,
+                        &ctl,
+                        ClientEvent::GaveUp {
                             error: e.to_string(),
-                        })
-                        .await;
+                        },
+                    )
+                    .await;
                     break;
                 }
                 let Some(delay) = backoff.next_delay() else {
-                    let _ = tx
-                        .send(ClientEvent::GaveUp {
+                    emit(
+                        &tx,
+                        &ctl,
+                        ClientEvent::GaveUp {
                             error: format!("gave up after {failures} attempt(s): {e}"),
-                        })
-                        .await;
+                        },
+                    )
+                    .await;
                     break;
                 };
                 tokio::select! {
@@ -283,23 +299,25 @@ async fn supervise(
             }
         };
 
-        // established
-        backoff.reset();
+        // established (the back-off is reset only once the association has proved stable, see below)
         failures = 0;
         generation += 1;
+        let up_since = Instant::now();
         let Some(shared) = weak.upgrade() else { break };
         let info = sctp.peer_info().clone();
         let assoc = NgapAssociation::new(sctp, info.clone(), cfg.stream_policy, None);
         shared.generation.store(generation, Ordering::SeqCst);
         *shared.current.lock().unwrap() = Some(assoc.clone());
         drop(shared);
-        if tx
-            .send(ClientEvent::Up {
+        if !emit(
+            &tx,
+            &ctl,
+            ClientEvent::Up {
                 generation,
                 peer: info,
-            })
-            .await
-            .is_err()
+            },
+        )
+        .await
         {
             assoc.abort_on_drop().ok();
             break;
@@ -311,7 +329,7 @@ async fn supervise(
             tokio::select! {
                 ev = assoc.recv_pdu() => match ev {
                     Ok(NgapEvent::AssociationLost(c)) => break c,
-                    Ok(other) => { if tx.send(forward(other)).await.is_err() { closing = true; break LostCause::Local; } }
+                    Ok(other) => { if !emit(&tx, &ctl, forward(other)).await { closing = true; break LostCause::Local; } }
                     Err(_) => break LostCause::Closed,
                 },
                 _ = ctl.changed() => {
@@ -321,6 +339,9 @@ async fn supervise(
                 }
             }
         };
+        if up_since.elapsed() >= STABLE_AFTER {
+            backoff.reset();
+        }
         if let Some(shared) = weak.upgrade() {
             *shared.current.lock().unwrap() = None;
         }
@@ -328,25 +349,55 @@ async fn supervise(
             let _ = tokio::time::timeout(Duration::from_secs(5), assoc.shutdown()).await;
         }
         drop(assoc);
-        if tx
-            .send(ClientEvent::Down { generation, cause })
-            .await
-            .is_err()
-            || closing
-        {
+        if !emit(&tx, &ctl, ClientEvent::Down { generation, cause }).await || closing {
             break;
         }
         if cause != LostCause::Local {
-            // a lost association: wait the first back-off step before reconnecting
-            if let Some(delay) = backoff.next_delay() {
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = ctl.changed() => {}
-                }
+            // a lost association: wait the next back-off step before reconnecting
+            let Some(delay) = backoff.next_delay() else {
+                emit(
+                    &tx,
+                    &ctl,
+                    ClientEvent::GaveUp {
+                        error: format!(
+                            "gave up: the association was lost again after {} attempt(s) without staying up",
+                            backoff.attempts()
+                        ),
+                    },
+                )
+                .await;
+                break;
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = ctl.changed() => {}
             }
         }
     }
     let _ = tx.send(ClientEvent::Closed).await;
+}
+
+/// Deliver an event to the application. Returns `false` when the receiver is gone **or** `close()` was called while the
+/// event waited for room in a full channel, so a slow consumer cannot hold up a shutdown request. A change of peers
+/// meanwhile is left for the main loop to see.
+async fn emit(
+    tx: &mpsc::Sender<ClientEvent>,
+    ctl: &watch::Receiver<Control>,
+    ev: ClientEvent,
+) -> bool {
+    let mut watcher = ctl.clone(); // a clone keeps the "already seen" state of `ctl`, so `ctl` still sees the change
+    let send = tx.send(ev);
+    tokio::pin!(send);
+    loop {
+        tokio::select! {
+            r = &mut send => return r.is_ok(),
+            changed = watcher.changed() => {
+                if changed.is_err() || watcher.borrow().closed {
+                    return false;
+                }
+            }
+        }
+    }
 }
 
 fn forward(ev: NgapEvent) -> ClientEvent {
@@ -361,5 +412,73 @@ fn forward(ev: NgapEvent) -> ClientEvent {
         NgapEvent::Notification(n) => ClientEvent::Notification(n),
         // the caller handles AssociationLost itself; anything else non-terminal is a notification
         NgapEvent::AssociationLost(_) => unreachable!("handled by the caller"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctl() -> (watch::Sender<Control>, watch::Receiver<Control>) {
+        watch::channel(Control {
+            peers: vec!["127.0.0.1:38412".parse().unwrap()],
+            closed: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn emit_delivers_when_there_is_room() {
+        let (_c, rx_ctl) = ctl();
+        let (tx, mut rx) = mpsc::channel(1);
+        assert!(emit(&tx, &rx_ctl, ClientEvent::Restarted).await);
+        assert!(matches!(rx.recv().await, Some(ClientEvent::Restarted)));
+    }
+
+    #[tokio::test]
+    async fn close_is_not_held_up_by_a_full_channel() {
+        let (c, rx_ctl) = ctl();
+        let (tx, _rx) = mpsc::channel(1);
+        tx.send(ClientEvent::Restarted).await.unwrap(); // the consumer never reads: the channel is full
+        let blocked = emit(&tx, &rx_ctl, ClientEvent::Restarted);
+        tokio::pin!(blocked);
+        // nothing happens while neither room nor a request appears
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut blocked)
+                .await
+                .is_err()
+        );
+        c.send_modify(|ctl| ctl.closed = true);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(2), blocked)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peers_change_does_not_interrupt_a_blocked_event_and_stays_visible() {
+        let (c, mut rx_ctl) = ctl();
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(ClientEvent::Restarted).await.unwrap();
+        let emit_ctl = rx_ctl.clone();
+        let blocked = emit(&tx, &emit_ctl, ClientEvent::Restarted);
+        tokio::pin!(blocked);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut blocked)
+                .await
+                .is_err()
+        );
+        c.send_modify(|ctl| ctl.peers = vec!["10.0.0.1:38412".parse().unwrap()]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut blocked)
+                .await
+                .is_err(),
+            "still waiting for room"
+        );
+        rx.recv().await.unwrap(); // room appears
+        assert!(blocked.await);
+        // the main loop's own receiver has not consumed the change
+        assert!(rx_ctl.has_changed().unwrap());
+        rx_ctl.changed().await.unwrap();
     }
 }

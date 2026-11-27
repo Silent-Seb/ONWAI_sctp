@@ -212,7 +212,7 @@ impl NgapAssociation {
 
     /// Wait for the next event. Cancel-safe.
     ///
-    /// After [`NgapEvent::AssociationLost`] the next call returns an error.
+    /// After [`NgapEvent::AssociationLost`] the next call returns an error. A malformed SCTP notification is skipped.
     pub async fn recv_pdu(&self) -> Result<NgapEvent, NgapError> {
         loop {
             match self.0.sctp.recv().await {
@@ -245,6 +245,9 @@ impl NgapAssociation {
                 Err(onwai_sctp::Error::MessageTooLarge { len, limit }) => {
                     return Ok(NgapEvent::TooLarge { len, limit });
                 }
+                // a notification this crate cannot decode says nothing the application could act on, and the
+                // association itself is fine: skip it
+                Err(onwai_sctp::Error::Notification(_)) => {}
                 Err(e) if e.is_closed() => {
                     // the end of the association: report it once, then fail
                     if !self.0.lost_reported.swap(true, Ordering::SeqCst) {

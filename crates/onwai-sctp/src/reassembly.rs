@@ -25,42 +25,18 @@ pub(crate) enum Completed {
     Closed,
 }
 
-#[derive(Debug)]
-pub(crate) struct Reassembler {
+/// The pieces of one item (a message or a notification) received so far.
+#[derive(Debug, Default)]
+struct Part {
     buf: Vec<u8>,
     total: usize,
     discarding: bool,
     info: Option<SctpRcvinfo>,
-    max_message: usize,
 }
 
-impl Reassembler {
-    pub(crate) fn new(max_message: usize) -> Self {
-        Self {
-            buf: Vec::new(),
-            total: 0,
-            discarding: false,
-            info: None,
-            max_message,
-        }
-    }
-
-    /// Feed one `recvmsg` result; returns `Some` when it completes an item.
-    pub(crate) fn push(&mut self, piece: &[u8], r: &Received) -> Option<Completed> {
-        if piece.is_empty()
-            && r.rcvinfo.is_none()
-            && !r.is_notification()
-            && self.total == 0
-            && !r.end_of_record()
-        {
-            return Some(Completed::Closed);
-        }
-        let notification = r.is_notification();
-        let limit = if notification {
-            NOTIFICATION_LIMIT
-        } else {
-            self.max_message
-        };
+impl Part {
+    /// Add a piece; returns the finished item if `r` ends it.
+    fn push(&mut self, piece: &[u8], r: &Received, limit: usize) -> Option<Finished> {
         self.total += piece.len();
         if self.total > limit {
             self.discarding = true;
@@ -76,27 +52,58 @@ impl Reassembler {
             return None;
         }
         let done = if self.discarding {
-            Completed::TooLarge {
-                len: self.total,
-                limit,
-            }
-        } else if notification {
-            Completed::Notification(std::mem::take(&mut self.buf))
+            Finished::TooLarge(self.total)
         } else {
-            Completed::Message {
-                data: std::mem::take(&mut self.buf),
-                info: self.info,
-            }
+            Finished::Data(std::mem::take(&mut self.buf), self.info)
         };
-        self.reset();
+        *self = Part::default();
         Some(done)
     }
+}
 
-    fn reset(&mut self) {
-        self.buf = Vec::new();
-        self.total = 0;
-        self.discarding = false;
-        self.info = None;
+enum Finished {
+    Data(Vec<u8>, Option<SctpRcvinfo>),
+    TooLarge(usize),
+}
+
+/// Messages and notifications are kept apart: a notification that arrives in the middle of a partly received message
+/// (partial delivery aborted, for instance) must neither end that message nor be glued to its bytes.
+#[derive(Debug)]
+pub(crate) struct Reassembler {
+    msg: Part,
+    note: Part,
+    max_message: usize,
+}
+
+impl Reassembler {
+    pub(crate) fn new(max_message: usize) -> Self {
+        Self {
+            msg: Part::default(),
+            note: Part::default(),
+            max_message,
+        }
+    }
+
+    /// Feed one `recvmsg` result; returns `Some` when it completes an item.
+    pub(crate) fn push(&mut self, piece: &[u8], r: &Received) -> Option<Completed> {
+        let notification = r.is_notification();
+        // End of file: nothing came, no control data, not a notification, not the end of a record. Whatever was buffered
+        // belongs to a message that will never finish, so it is dropped.
+        if piece.is_empty() && r.rcvinfo.is_none() && !notification && !r.end_of_record() {
+            self.msg = Part::default();
+            self.note = Part::default();
+            return Some(Completed::Closed);
+        }
+        let (part, limit) = if notification {
+            (&mut self.note, NOTIFICATION_LIMIT)
+        } else {
+            (&mut self.msg, self.max_message)
+        };
+        Some(match part.push(piece, r, limit)? {
+            Finished::TooLarge(len) => Completed::TooLarge { len, limit },
+            Finished::Data(data, _) if notification => Completed::Notification(data),
+            Finished::Data(data, info) => Completed::Message { data, info },
+        })
     }
 }
 
@@ -195,6 +202,33 @@ mod tests {
         assert_eq!(
             r.push(&[], &rec(0, false, false, false)),
             Some(Completed::Closed)
+        );
+    }
+
+    #[test]
+    fn end_of_file_in_the_middle_of_a_message_is_closed() {
+        let mut r = Reassembler::new(100);
+        assert_eq!(r.push(b"ab", &rec(2, false, false, true)), None);
+        assert_eq!(
+            r.push(&[], &rec(0, false, false, false)),
+            Some(Completed::Closed)
+        );
+        // the half message is gone, not glued to what comes next
+        assert!(
+            matches!(r.push(b"z", &rec(1, true, false, true)), Some(Completed::Message { data, .. }) if data == b"z")
+        );
+    }
+
+    #[test]
+    fn a_notification_inside_a_partial_message_stays_apart() {
+        let mut r = Reassembler::new(100);
+        assert_eq!(r.push(b"ab", &rec(2, false, false, true)), None);
+        assert_eq!(
+            r.push(b"nn", &rec(2, true, true, false)),
+            Some(Completed::Notification(b"nn".to_vec()))
+        );
+        assert!(
+            matches!(r.push(b"cd", &rec(2, true, false, true)), Some(Completed::Message { data, .. }) if data == b"abcd")
         );
     }
 }

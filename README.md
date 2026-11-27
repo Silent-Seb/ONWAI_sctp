@@ -147,7 +147,7 @@ The NF owns the application logic; the wrapper owns the socket. The NF never tou
 | Role | NF calls | Wrapper does | NF must then |
 |---|---|---|---|
 | AMF | `NgapServer::bind(cfg)`, `accept()` in a loop | listens, applies allow-list and `max_associations`, hands over an `NgapAssociation` (peer addresses, assoc id, negotiated streams) | spawn a task per gNB: `recv_pdu()` → handle (incl. NG Setup) → `send_pdu()` |
-| CU-CP | `ManagedClient::spawn(cfg)` (or one-shot `NgapClient::connect`) | connects, then loops *Connecting → Up → Lost → backoff*, emitting `Up { generation }` / `Down` | **send NG Setup Request on every `Up`** (38.413 §8.7.1.1), then UE-associated traffic |
+| CU-CP | `ManagedClient::spawn(cfg)` (or one-shot `NgapClient::connect`) | connects, then loops *Connecting → Up → Lost → backoff*, emitting `Up { generation }` / `Down`; the back-off starts over only after an association stayed up 5 s, so an AMF that keeps refusing the O-CU is retried ever more slowly (and `GaveUp` once `max_attempts` is used up) | **send NG Setup Request on every `Up`** (38.413 §8.7.1.1), then UE-associated traffic |
 | Both | `recv_pdu()` / `send_pdu(pdu, stream)` | encodes / decodes with `onwai-ngap`, picks the stream, reports `Invalid` / `AssociationLost` | apply the clause-10 reaction on `Invalid`; drop per-gNB state on `AssociationLost` |
 
 ---
@@ -610,6 +610,12 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       snapshot of the peer at establishment (`peer_info()` is infallible) and treats that case as "closed" (retried by `connect_with_retry`, skipped
       by `accept`); (b) `NgapEvent::Pdu` boxes the `Decoded` (a decoded PDU is large); (c) ONWAI_ngap is a git dependency pinned by `rev` over HTTPS
       (public repository); a local override goes in the git-ignored `.cargo/config.local.toml`.
+- [x] **Review fixes (2026-11-28).** (a) `ManagedClient` reset its back-off at every establishment, so an AMF that accepts and aborts (allow-list,
+      `max_associations`) was retried ~11 times a second for ever; now the reset needs 5 s of uptime and a lost association with `max_attempts` used up
+      ends with `GaveUp`; (b) `recv` spun on an end-of-file that came while a message was half received; (c) messages and notifications are
+      reassembled in separate buffers; (d) `SctpListener::accept` waits out `EMFILE` / `ENFILE` / `ENOMEM` / `ENOBUFS` instead of failing;
+      (e) a full event channel no longer delays `close()`; (f) a malformed SCTP notification is skipped by `recv_pdu` instead of ending the
+      association. 98 tests.
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /

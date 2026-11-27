@@ -293,3 +293,68 @@ fn spawn_validates_the_configuration() {
         assert!(ManagedClient::spawn(NgapConfig::o_cu().peers([addr(1)]).streams(0)).is_err());
     });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_client_backs_off_instead_of_reconnecting_at_full_speed() {
+    require_sctp!();
+    // the AMF accepts every association and aborts it at once (the peer is outside the allow-list)
+    let server = std::sync::Arc::new(
+        NgapServer::bind(amf_cfg().peer_allow_list(["10.0.0.0/8".parse().unwrap()])).unwrap(),
+    );
+    let acceptor = tokio::spawn({
+        let server = server.clone();
+        async move {
+            loop {
+                let _ = server.accept().await;
+            }
+        }
+    });
+    let (client, mut rx) = ManagedClient::spawn(ocu_cfg(&server)).unwrap(); // default back-off: 100 ms, doubling
+    let mut ups = 0;
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while let Ok(Some(ev)) = tokio::time::timeout_at(end, rx.recv()).await {
+        if matches!(ev, ClientEvent::Up { .. }) {
+            ups += 1;
+        }
+    }
+    // 100 + 200 + 400 + 800 + 1600 ms: about six tries in three seconds, where the old behaviour made over thirty
+    assert!(
+        (2..=10).contains(&ups),
+        "{ups} Up events in 3 s: the back-off must grow while the association keeps being lost"
+    );
+    client.close();
+    acceptor.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_keeps_being_refused_gives_up_when_attempts_run_out() {
+    require_sctp!();
+    let server = std::sync::Arc::new(
+        NgapServer::bind(amf_cfg().peer_allow_list(["10.0.0.0/8".parse().unwrap()])).unwrap(),
+    );
+    let acceptor = tokio::spawn({
+        let server = server.clone();
+        async move {
+            loop {
+                let _ = server.accept().await;
+            }
+        }
+    });
+    let cfg = ocu_cfg(&server).retry(
+        Backoff::exponential(ms(10), ms(40))
+            .jitter(0.0)
+            .max_attempts(4),
+    );
+    let (_client, mut rx) = ManagedClient::spawn(cfg).unwrap();
+    within(async {
+        loop {
+            match rx.recv().await {
+                Some(ClientEvent::GaveUp { .. }) => break,
+                Some(_) => {}
+                None => panic!("the client ended without GaveUp"),
+            }
+        }
+    })
+    .await;
+    acceptor.abort();
+}

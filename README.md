@@ -38,7 +38,7 @@ The code is written from the protocol documents and the kernel header, not trans
 ```
 ONWAI_sctp/
 ├── Cargo.toml  rust-toolchain.toml  rustfmt.toml       workspace; toolchain pinned to 1.100.0 like ONWAI_ngap
-├── .cargo/config.toml                                  git-fetch-with-cli (ONWAI_ngap is private) + optional local override
+├── .cargo/config.toml                                  optional local override of the ONWAI_ngap dependency
 ├── .cargo/config.local.toml.example                    [patch] to a sibling ../ONWAI_ngap (copy to config.local.toml; git-ignored)
 ├── README.md  CLAUDE.md  LICENSE  NOTICE.md
 ├── .github/workflows/ci.yml                            fmt, clippy -D warnings, tests (loads the sctp module on the runner)
@@ -98,8 +98,8 @@ generated crate.
 - Linux with the SCTP kernel module: `sudo modprobe sctp` (Ubuntu may need `sudo apt install linux-modules-extra-$(uname -r)`).
   Creating an SCTP socket needs no root.
 - Rust 1.100.0 (pinned by `rust-toolchain.toml`).
-- For `onwai-sctp-ngap`: SSH access to the (private) ONWAI_ngap repository: Cargo fetches the pinned revision with the `git` command
-  (`net.git-fetch-with-cli` in `.cargo/config.toml`). To build against a sibling checkout instead, copy
+- For `onwai-sctp-ngap`: network access to the public ONWAI_ngap repository on GitHub: Cargo fetches the pinned revision over HTTPS, no key
+  needed. To build against a sibling checkout instead, copy
   `.cargo/config.local.toml.example` to `.cargo/config.local.toml` (git-ignored; it patches `../ONWAI_ngap/crates/*`); Cargo then rewrites
   `Cargo.lock`, which must not be committed.
 - Low-memory hosts: build with `-j2`; only the NGAP adapter pulls the generated `ngap-types` (about 660 MB peak to type-check).
@@ -608,8 +608,8 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       `update_peers`, runs out of retries, closes.
       Findings: (a) a peer that aborts right after the handshake makes the kernel answer `EINVAL` to `SCTP_STATUS`; `SctpAssociation` now takes a
       snapshot of the peer at establishment (`peer_info()` is infallible) and treats that case as "closed" (retried by `connect_with_retry`, skipped
-      by `accept`); (b) `NgapEvent::Pdu` boxes the `Decoded` (a decoded PDU is large); (c) ONWAI_ngap is a git dependency pinned by `rev` over SSH
-      (private repository); a local override goes in the git-ignored `.cargo/config.local.toml`.
+      by `accept`); (b) `NgapEvent::Pdu` boxes the `Decoded` (a decoded PDU is large); (c) ONWAI_ngap is a git dependency pinned by `rev` over HTTPS
+      (public repository); a local override goes in the git-ignored `.cargo/config.local.toml`.
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /
@@ -619,8 +619,8 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
 
 1. **TS 38.412 is not in `specs/TS_spec/`.** PPID 60, port 38412, stream 0 for non-UE signalling and "who initiates" are written from
    memory; the list to check is in `docs/ngap-transport-rules.md`.
-2. **CI has never run.** The `onwai-ngap` git dependency is a private repository: the workflow needs an SSH deploy key (secret
-   `ONWAI_NGAP_DEPLOY_KEY`, wired in `.github/workflows/ci.yml`), and the runner must be able to `modprobe sctp`.
+2. **CI has never run successfully.** The `onwai-ngap` git dependency is a public repository fetched over HTTPS, so the workflow needs no
+   secret; the open question is whether the runner can `modprobe sctp` (`.github/workflows/ci.yml`).
 3. **Packet capture:** the NG Setup exchange was captured and hand-decoded (PPID 60, stream 0). Still to do: open a capture in the Wireshark `ngap`
    dissector, and capture UE-associated traffic on a stream >= 1 (needs an example that sends an Initial UE Message).
 4. Not implemented, by design: DTLS / SCTP-AUTH, one-to-many sockets, Windows / macOS, TNL association selection by weight.

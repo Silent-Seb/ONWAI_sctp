@@ -2,7 +2,7 @@
 # instead of the pinned git revision. Adjust the path if the two repositories are not side by side.
 #
 # Note: with the patch active Cargo rewrites Cargo.lock; do not commit that change.
-[patch."ssh://git@github.com/Silent-Seb/ONWAI_ngap.git"]
+[patch."https://github.com/Silent-Seb/ONWAI_ngap.git"]
 onwai-ngap = { path = "../ONWAI_ngap/crates/onwai-ngap" }
 ngap-aper = { path = "../ONWAI_ngap/crates/ngap-aper" }
 ngap-types = { path = "../ONWAI_ngap/crates/ngap-types" }

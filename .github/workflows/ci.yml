@@ -17,11 +17,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y linux-modules-extra-$(uname -r) || true
           sudo modprobe sctp
-      # ONWAI_ngap is a private repository: Cargo fetches it with the `git` command over SSH (.cargo/config.toml)
-      - name: SSH key for ONWAI_ngap
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.ONWAI_NGAP_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"

@@ -62,12 +62,12 @@ dependencies = [
 [[package]]
 name = "ngap-aper"
 version = "0.0.1"
-source = "git+ssh://git@github.com/Silent-Seb/ONWAI_ngap.git?rev=4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae#4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae"
+source = "git+https://github.com/Silent-Seb/ONWAI_ngap.git?rev=4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae#4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae"
 
 [[package]]
 name = "ngap-types"
 version = "0.0.1"
-source = "git+ssh://git@github.com/Silent-Seb/ONWAI_ngap.git?rev=4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae#4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae"
+source = "git+https://github.com/Silent-Seb/ONWAI_ngap.git?rev=4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae#4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae"
 dependencies = [
  "ngap-aper",
 ]
@@ -75,7 +75,7 @@ dependencies = [
 [[package]]
 name = "onwai-ngap"
 version = "0.0.1"
-source = "git+ssh://git@github.com/Silent-Seb/ONWAI_ngap.git?rev=4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae#4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae"
+source = "git+https://github.com/Silent-Seb/ONWAI_ngap.git?rev=4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae#4a5e4bf0e84bb1a9af753c269b52f6b50a8f0eae"
 dependencies = [
  "ngap-aper",
  "ngap-types",

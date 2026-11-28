@@ -114,7 +114,7 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(from = "RawNgapConfig"))]
 pub struct NgapConfig {
     /// AMF or O-CU.
     pub role: Role,
@@ -132,6 +132,61 @@ pub struct NgapConfig {
     pub max_associations: Option<usize>,
     /// AMF: only accept peers inside one of these networks; empty = everyone.
     pub peer_allow_list: Vec<Cidr>,
+}
+
+/// What a configuration file may contain. The defaults depend on `role`, so they are applied in `From` and not by
+/// `serde(default)`: an O-CU file without `[sctp]` must not inherit the AMF's listening address.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNgapConfig {
+    #[serde(default)]
+    role: Role,
+    sctp: Option<SctpConfig>,
+    #[serde(default)]
+    peers: Vec<SocketAddr>,
+    #[serde(default = "default_streams")]
+    streams: u16,
+    #[serde(default)]
+    stream_policy: StreamPolicy,
+    #[serde(default)]
+    retry: Backoff,
+    #[serde(default)]
+    max_associations: Option<usize>,
+    #[serde(default)]
+    peer_allow_list: Vec<Cidr>,
+}
+
+#[cfg(feature = "serde")]
+fn default_streams() -> u16 {
+    DEFAULT_STREAMS
+}
+
+#[cfg(feature = "serde")]
+impl From<RawNgapConfig> for NgapConfig {
+    fn from(r: RawNgapConfig) -> Self {
+        let mut sctp = r.sctp.unwrap_or_default();
+        // An AMF that names no listening address listens on all of them (as `NgapConfig::amf()` does). An O-CU keeps
+        // an empty `local`: its source address is chosen by the kernel.
+        if r.role == Role::Amf && sctp.local.is_empty() {
+            sctp.local = vec![amf_default_local()];
+        }
+        Self {
+            role: r.role,
+            sctp,
+            peers: r.peers,
+            streams: r.streams,
+            stream_policy: r.stream_policy,
+            retry: r.retry,
+            max_associations: r.max_associations,
+            peer_allow_list: r.peer_allow_list,
+        }
+    }
+}
+
+/// `[::]:38412`: all addresses, dual stack.
+fn amf_default_local() -> SocketAddr {
+    SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, NGAP_SCTP_PORT))
 }
 
 impl Default for NgapConfig {
@@ -160,10 +215,7 @@ impl NgapConfig {
     /// An AMF listening on `[::]:38412` (all addresses, dual stack); change it with [`NgapConfig::local`].
     pub fn amf() -> Self {
         let mut sctp = SctpConfig::default();
-        sctp.local = vec![SocketAddr::from((
-            std::net::Ipv6Addr::UNSPECIFIED,
-            NGAP_SCTP_PORT,
-        ))];
+        sctp.local = vec![amf_default_local()];
         Self {
             role: Role::Amf,
             sctp,

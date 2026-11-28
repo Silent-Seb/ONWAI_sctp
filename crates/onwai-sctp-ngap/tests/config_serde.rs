@@ -85,3 +85,25 @@ fn round_trip_and_errors() {
     let c: NgapConfig = toml::from_str("streams = 0").unwrap();
     assert!(c.validate().is_err());
 }
+
+/// The defaults of a file depend on the role: an O-CU that names no `[sctp]` table must not inherit the AMF's
+/// listening address (`[::]:38412`), and an AMF that names no `local` still listens on all addresses.
+#[test]
+fn defaults_follow_the_role() {
+    let c: NgapConfig = toml::from_str("role = \"ocu\"\npeers = [\"10.0.0.1:38412\"]\n").unwrap();
+    assert!(c.sctp.local.is_empty(), "{:?}", c.sctp.local);
+    c.validate().unwrap();
+
+    let c: NgapConfig =
+        toml::from_str("role = \"ocu\"\npeers = [\"[2001:db8::1]:38412\"]\n").unwrap();
+    assert!(c.sctp.local.is_empty());
+    c.validate().unwrap();
+
+    let all = vec!["[::]:38412".parse().unwrap()];
+    let c: NgapConfig = toml::from_str("role = \"amf\"\n").unwrap();
+    assert_eq!(c.sctp.local, all);
+    let c: NgapConfig = toml::from_str("role = \"amf\"\n[sctp]\nheartbeat = 5000\n").unwrap();
+    assert_eq!(c.sctp.local, all);
+    c.validate().unwrap();
+    assert_eq!(toml::from_str::<NgapConfig>("").unwrap(), NgapConfig::amf());
+}

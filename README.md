@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-6 done, four review rounds applied.** 101 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
+> **Status: steps 0-6 done, five review rounds applied.** 102 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
 > end to end, and the CI workflow (fmt, clippy, tests, examples) is green on GitHub. A loopback packet capture of the example pair was checked
 > on 2026-11-27 (see tutorial step 6).
 > Rules that come from TS 38.412, which is not in the local spec folder, are marked **verify**.
@@ -114,7 +114,8 @@ generated crate.
 What the network function (NF) can set. Two layers: `SctpConfig` (transport, shared) inside `NgapConfig` (role + NGAP). All
 config structs are `#[non_exhaustive]`, are created through builders with defaults, are checked by `build()`, and derive
 `serde::Deserialize` behind the optional `serde` feature (durations in milliseconds), so the NF can embed them in its own
-YAML/TOML. **This repo reads no config file; loading is the NF's job.** Anything left unset stays at the kernel default.
+YAML/TOML. **This repo reads no config file; loading is the NF's job.** Anything left unset stays at the kernel default. In an
+`NgapConfig` file the defaults follow `role`: an AMF without `local` listens on `[::]:38412`, an O-CU without `[sctp]` has no local address.
 
 | Parameter | Default | AMF | CU-CP | Maps to |
 |---|---|:-:|:-:|---|
@@ -584,7 +585,7 @@ SHUTDOWN / SHUTDOWN-ACK / SHUTDOWN-COMPLETE. The chunks were decoded with a smal
 
 ```bash
 sudo modprobe sctp
-cargo test --workspace --all-features -j2    # 101 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
+cargo test --workspace --all-features -j2    # 102 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
 cargo test -p sctp-sys -p onwai-sctp -j2     # no ONWAI_ngap needed
 ```
 Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with `CI` set they fail instead. More in `docs/testing.md`.
@@ -645,6 +646,10 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       unread data the kernel aborts, so the docs say so and a test pins both that and the graceful `shutdown()`; (c) docs for `StreamSelect::Explicit`
       (outbound stream count) and `RoundRobinPinned` (call `forget_ue`); the server sweeps dead registry entries only when they could outnumber live
       ones. 101 tests.
+- [x] **Fifth review (2026-11-28).** (a) an `NgapConfig` file with `role = "ocu"` and no `[sctp]` table inherited the AMF's `[::]:38412` as its
+      local address (IPv4 peers: `MixedFamilies`; IPv6 peers: the O-CU bound the AMF's own port); defaults are now applied per role when the
+      file is read; (b) a heartbeat interval below 1 ms was accepted and sent to the kernel as 0 (= unchanged); now rejected. Probed and fine: a
+      `[::]` listener serves IPv4 and IPv6 clients (an IPv4 peer shows as `[::ffff:a.b.c.d]` on the AMF side). 102 tests.
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /

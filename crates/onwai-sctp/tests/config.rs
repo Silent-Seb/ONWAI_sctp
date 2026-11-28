@@ -90,6 +90,7 @@ fn validation_rejects_bad_values() {
         |c| c.assoc_max_retrans = Some(0),
         |c| c.path_max_retrans = Some(0),
         |c| c.heartbeat = Heartbeat::Every(Duration::ZERO),
+        |c| c.heartbeat = Heartbeat::Every(Duration::from_micros(500)),
         |c| c.sack_delay = Some(Duration::from_millis(501)),
         |c| c.sack_freq = Some(0),
         |c| c.max_message_len = 0,

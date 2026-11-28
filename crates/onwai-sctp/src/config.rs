@@ -340,10 +340,11 @@ impl SctpConfig {
             return Err(invalid("path_max_retrans", "must be at least 1"));
         }
         if let Heartbeat::Every(d) = self.heartbeat {
-            if d.is_zero() {
+            // the kernel takes milliseconds: below 1 ms the interval would be sent as 0, which means "unchanged"
+            if d.as_millis() == 0 {
                 return Err(invalid(
                     "heartbeat",
-                    "interval must be greater than zero (use Disabled to switch it off)",
+                    "interval must be at least 1 ms (use Disabled to switch it off)",
                 ));
             }
             if d.as_millis() > u32::MAX as u128 {

@@ -13,10 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Load the SCTP kernel module (the tests fail, not skip, when CI is set and SCTP is missing)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y linux-modules-extra-$(uname -r) || true
-          sudo modprobe sctp
+        run: sudo modprobe sctp
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"

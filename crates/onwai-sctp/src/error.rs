@@ -167,5 +167,5 @@ fn is_closed_errno(e: &io::Error) -> bool {
     )
 }
 
-/// `Result` with this crate's [`Error`].
+/// `Result` with this crate's [`enum@Error`].
 pub type Result<T> = std::result::Result<T, Error>;

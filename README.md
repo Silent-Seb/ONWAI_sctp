@@ -4,8 +4,9 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-6 done.** 90 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run end to end.
-> Pushed to `origin/main`; the CI workflow has never run. A loopback packet capture of the example pair was checked on 2026-11-27 (see tutorial step 6).
+> **Status: steps 0-6 done, two review rounds applied.** 100 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
+> end to end, and the CI workflow (fmt, clippy, tests, examples) is green on GitHub. A loopback packet capture of the example pair was checked
+> on 2026-11-27 (see tutorial step 6).
 > Rules that come from TS 38.412, which is not in the local spec folder, are marked **verify**.
 
 **Scope:** Linux kernel SCTP (one-to-one sockets), multi-homing, multi-streaming, typed notifications, async on tokio, and an
@@ -581,7 +582,7 @@ SHUTDOWN / SHUTDOWN-ACK / SHUTDOWN-COMPLETE. The chunks were decoded with a smal
 
 ```bash
 sudo modprobe sctp
-cargo test --workspace --all-features -j2    # 90 tests; the adapter's need SSH access to ONWAI_ngap (or the local override)
+cargo test --workspace --all-features -j2    # 100 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
 cargo test -p sctp-sys -p onwai-sctp -j2     # no ONWAI_ngap needed
 ```
 Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with `CI` set they fail instead. More in `docs/testing.md`.
@@ -620,7 +621,7 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       and fires `connect_timeout` spuriously, so the schedule is checked as pure data plus real (short) delays.
 - [x] **5. `onwai-sctp-ngap`** — constants, `StreamPolicy` / `UeStreamMap`, `NgapConfig` (serde, `Cidr` allow-list), `NgapAssociation`
       (`send_pdu` / `send_raw` / `recv_pdu`, `NgapEvent`, `TnlaInfo`), `NgapServer` (allow-list, `max_associations`, registry, `close_association`),
-      `NgapClient`, `ManagedClient` (`Up { generation }` / `Down` / `GaveUp`, `update_peers`, `close`). 28 tests (real `onwai-ngap` over real SCTP):
+      `NgapClient`, `ManagedClient` (`Up { generation }` / `Down` / `GaveUp`, `update_peers`, `close`). 28 tests at that step, 35 now (real `onwai-ngap` over real SCTP):
       NG Setup O-CU -> AMF -> O-CU; 13 sample PDUs (copied from ONWAI_ngap's `testdata`, up to 8.5 KB) decode and re-encode byte-identically after
       the transport; garbage and truncated PDUs arrive as `Invalid` with their clause-10 reaction and the association survives; one stream per UE
       (>= 1) and stream 0 for non-UE; one negotiated stream means everything on 0; foreign PPID; loss reported once (abort -> `CommLost`,

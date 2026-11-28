@@ -7,7 +7,7 @@
 | Constants and structure layouts against the kernel header | nothing at test time (the golden table is committed) | `sctp-sys/tests/abi.rs` |
 | Address layouts, notification parser, config, back-off schedule, reassembler, stream map | nothing | unit tests and `onwai-sctp/tests/{config,notify,reconnect}.rs` |
 | Kernel option round trips, associations, notifications, multi-homing, cancel-safety, back-pressure | the kernel `sctp` module | `sctp-sys/tests/kernel.rs`, `onwai-sctp/tests/{socket,assoc}.rs` |
-| NGAP over SCTP (NG Setup, sample PDUs, supervised client) | the kernel module and SSH access to ONWAI_ngap (or the local override) | `onwai-sctp-ngap/tests/` |
+| NGAP over SCTP (NG Setup, sample PDUs, supervised client) | the kernel module and network access to the public ONWAI_ngap repository (or the local override) | `onwai-sctp-ngap/tests/` |
 
 Without the kernel module the kernel-backed tests print `SKIPPED: ...` and pass. **When the `CI` environment variable is
 set they fail instead**, so a CI runner that forgot `modprobe sctp` cannot go green by skipping everything.

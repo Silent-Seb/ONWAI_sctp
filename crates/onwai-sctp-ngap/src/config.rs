@@ -5,6 +5,7 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+use onwai_sctp::config::check_addr_list;
 use onwai_sctp::{Backoff, ConfigError, SctpConfig};
 
 use crate::consts::{DEFAULT_STREAMS, NGAP_SCTP_PORT};
@@ -139,6 +140,22 @@ impl Default for NgapConfig {
     }
 }
 
+/// Check the AMF addresses an O-CU connects to: at least one, one address family, one port, no duplicates, and the same
+/// family as the local source addresses if any are set. [`ManagedClient::update_peers`](crate::ManagedClient::update_peers)
+/// applies the same rules to a new list, after dropping repeated addresses.
+pub fn check_peers(peers: &[SocketAddr], local: &[SocketAddr]) -> Result<(), ConfigError> {
+    if peers.is_empty() {
+        return Err(ConfigError::NoPeerAddress);
+    }
+    check_addr_list(peers)?;
+    if let Some(l) = local.first()
+        && l.is_ipv4() != peers[0].is_ipv4()
+    {
+        return Err(ConfigError::MixedFamilies);
+    }
+    Ok(())
+}
+
 impl NgapConfig {
     /// An AMF listening on `[::]:38412` (all addresses, dual stack); change it with [`NgapConfig::local`].
     pub fn amf() -> Self {
@@ -225,7 +242,10 @@ impl NgapConfig {
         c
     }
 
-    /// Check what this layer adds on top of [`SctpConfig::validate`].
+    /// Check what this layer adds on top of [`SctpConfig::validate`]. An O-CU's `peers` must be a usable multi-homed
+    /// address list (see [`check_peers`]).
+    ///
+    /// Anything wrong here would otherwise only show up when the connection is attempted.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let bad = |field, reason| Err(ConfigError::Invalid { field, reason });
         if self.streams == 0 {
@@ -238,8 +258,8 @@ impl NgapConfig {
         self.effective_sctp().validate()?;
         match self.role {
             Role::Amf if self.sctp.local.is_empty() => Err(ConfigError::NoLocalAddress),
-            Role::Ocu if self.peers.is_empty() => Err(ConfigError::NoPeerAddress),
-            _ => Ok(()),
+            Role::Ocu => check_peers(&self.peers, &self.sctp.local),
+            Role::Amf => Ok(()),
         }
     }
 }
@@ -303,5 +323,36 @@ mod tests {
         let mut c = NgapConfig::amf();
         c.retry.factor = 0.0;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn an_o_cu_peer_list_is_checked_like_a_local_list() {
+        let a = |s: &str| -> SocketAddr { s.parse().unwrap() };
+        let ocu = |peers: &[&str]| NgapConfig::o_cu().peers(peers.iter().map(|p| a(p)));
+        ocu(&["10.0.0.1:38412", "10.0.1.1:38412"])
+            .validate()
+            .unwrap();
+        assert_eq!(
+            ocu(&["10.0.0.1:38412", "[::1]:38412"]).validate(),
+            Err(ConfigError::MixedFamilies)
+        );
+        assert_eq!(
+            ocu(&["10.0.0.1:38412", "10.0.1.1:38413"]).validate(),
+            Err(ConfigError::DifferentPorts(38412, 38413))
+        );
+        assert!(matches!(
+            ocu(&["10.0.0.1:38412", "10.0.0.1:38412"]).validate(),
+            Err(ConfigError::DuplicateAddress(_))
+        ));
+        // a source address of the other family cannot reach the AMF
+        assert_eq!(
+            ocu(&["10.0.0.1:38412"]).local([a("[::1]:0")]).validate(),
+            Err(ConfigError::MixedFamilies)
+        );
+        // an AMF does not use `peers`
+        NgapConfig::amf()
+            .peers([a("10.0.0.1:1"), a("[::1]:1")])
+            .validate()
+            .unwrap();
     }
 }

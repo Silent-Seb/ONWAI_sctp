@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::association::{LostCause, NgapAssociation, NgapEvent};
-use crate::config::NgapConfig;
+use crate::config::{NgapConfig, check_peers};
 use crate::error::NgapError;
 use crate::streams::StreamSelect;
 
@@ -114,6 +114,8 @@ struct Control {
 }
 
 struct Shared {
+    /// The configured local source addresses (an update of the peers must stay in their address family).
+    local: Vec<SocketAddr>,
     current: Mutex<Option<NgapAssociation>>,
     generation: AtomicU64,
     ctl: watch::Sender<Control>,
@@ -143,11 +145,14 @@ impl ManagedClient {
     /// the client closes. The channel is bounded: a receiver that does not keep up pauses the association's reads.
     pub fn spawn(cfg: NgapConfig) -> Result<(Self, mpsc::Receiver<ClientEvent>), NgapError> {
         cfg.validate()?;
+        // also for an `Amf` configuration: a supervised client needs usable peers whatever the role says
+        check_peers(&cfg.peers, &cfg.sctp.local)?;
         let (ctl_tx, ctl_rx) = watch::channel(Control {
             peers: cfg.peers.clone(),
             closed: false,
         });
         let shared = Arc::new(Shared {
+            local: cfg.sctp.local.clone(),
             current: Mutex::new(None),
             generation: AtomicU64::new(0),
             ctl: ctl_tx,
@@ -188,10 +193,14 @@ impl ManagedClient {
     /// Replace the AMF addresses (TS 38.413 clauses 8.7.2 / 8.7.3: TNL association update). Nothing happens when the
     /// set is unchanged; otherwise the association is shut down (`Down` with `LostCause::Local`) and a new one is made
     /// to the new addresses (`Up` with the next generation).
-    pub fn update_peers(&self, peers: Vec<SocketAddr>) -> Result<(), NgapError> {
-        if peers.is_empty() {
-            return Err(onwai_sctp::ConfigError::NoPeerAddress.into());
-        }
+    ///
+    /// Repeated addresses are ignored. The list is then checked (at least one address, one family, one port, the family
+    /// of the local source addresses): an unusable list is refused with [`NgapError::Config`] and **nothing changes**, so the
+    /// running association stays up. Without this check the client would drop a working association and then give up.
+    pub fn update_peers(&self, mut peers: Vec<SocketAddr>) -> Result<(), NgapError> {
+        let mut seen = std::collections::HashSet::new();
+        peers.retain(|a| seen.insert(*a)); // keeps the order: the first address is the primary one
+        check_peers(&peers, &self.shared.local)?;
         self.shared.ctl.send_if_modified(|c| {
             if same_set(&c.peers, &peers) {
                 false

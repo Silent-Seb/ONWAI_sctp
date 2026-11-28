@@ -358,3 +358,58 @@ async fn a_client_that_keeps_being_refused_gives_up_when_attempts_run_out() {
     .await;
     acceptor.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unusable_peer_list_is_refused_and_the_association_stays_up() {
+    require_sctp!();
+    within(async {
+        // refused when the client is started
+        let bad = |peers: &[&str]| -> Vec<SocketAddr> {
+            peers.iter().map(|p| p.parse().unwrap()).collect()
+        };
+        assert!(matches!(
+            ManagedClient::spawn(NgapConfig::o_cu().peers(bad(&["10.0.0.1:38412", "[::1]:38412"]))),
+            Err(NgapError::Config(_))
+        ));
+
+        let a = NgapServer::bind(amf_cfg()).unwrap();
+        let b = NgapServer::bind(amf_cfg()).unwrap();
+        let (pa, pb) = (a.local_addrs().unwrap(), b.local_addrs().unwrap());
+        let (client, mut rx) =
+            ManagedClient::spawn(NgapConfig::o_cu().peers(pa).retry(fast_retry())).unwrap();
+        let _on_a = a.accept().await.unwrap();
+        next(&mut rx, "Up 1", |e| {
+            matches!(e, ClientEvent::Up { generation: 1, .. })
+        })
+        .await;
+
+        // mixed families, different ports, an empty list: all refused with an error ...
+        for list in [
+            bad(&["127.0.0.1:38412", "[::1]:38412"]),
+            bad(&["127.0.0.1:38412", "127.0.0.2:38413"]),
+            vec![],
+        ] {
+            assert!(
+                matches!(client.update_peers(list.clone()), Err(NgapError::Config(_))),
+                "{list:?}"
+            );
+        }
+        // ... and nothing happened: no Down, no new generation, the association is still there
+        assert!(
+            tokio::time::timeout(ms(400), rx.recv()).await.is_err(),
+            "a refused update must not disturb the association"
+        );
+        assert_eq!(client.generation(), 1);
+        assert!(client.current().is_some());
+
+        // a valid update still works afterwards
+        client.update_peers(pb).unwrap();
+        next(&mut rx, "Down 1", |e| matches!(e, ClientEvent::Down { .. })).await;
+        let _on_b = b.accept().await.unwrap();
+        next(&mut rx, "Up 2", |e| {
+            matches!(e, ClientEvent::Up { generation: 2, .. })
+        })
+        .await;
+    })
+    .await;
+}

@@ -255,8 +255,8 @@ fn invalid(field: &'static str, reason: &'static str) -> ConfigError {
     ConfigError::Invalid { field, reason }
 }
 
-/// Check an address list for the rules of SCTP multi-homing: one family, no duplicates, one port.
-pub(crate) fn check_addr_list(addrs: &[SocketAddr]) -> Result<(), ConfigError> {
+/// Check an address list for the rules of SCTP multi-homing: one family, no duplicates, one port. An empty list passes.
+pub fn check_addr_list(addrs: &[SocketAddr]) -> Result<(), ConfigError> {
     let Some(first) = addrs.first() else {
         return Ok(());
     };

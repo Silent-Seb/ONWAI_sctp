@@ -135,6 +135,26 @@ YAML/TOML. **This repo reads no config file; loading is the NF's job.** Anything
 | `retry` (`Backoff`: initial, max, jitter, max attempts) | 100 ms → 10 s, endless | — | ✔ | wrapper |
 | `stream_policy`, `streams` | `PerUeHash`, 8 | ✔ | ✔ | adapter |
 
+**Detecting a dead peer.** The kernel defaults are tuned for the internet, not for a signalling link: heartbeats run only on idle paths
+(every 30 s), and an established association is declared lost after `path_max_retrans` (5) and `assoc_max_retrans` (10) retransmission
+timeouts, each one twice as long as the one before up to `rto.max` (60 s). A silent AMF can therefore stay "up" for minutes, while the NF
+sends NG Setup or UE messages into the void. Choose values from the failure-detection time you need; the retransmission timeouts add up
+as a doubling series, so with `rto.min` 200 ms, `rto.max` 2 s, `path_max_retrans` 3 and `assoc_max_retrans` 4 the last timeout fires about
+`0.2 + 0.4 + 0.8 + 1.6 + 2 = 5 s` after the last answer (a calculation, not a measurement: check it in your own network):
+
+```rust
+let cfg = SctpConfig::builder()
+    .rto(Rto::default().initial(Duration::from_millis(500)).min(Duration::from_millis(200)).max(Duration::from_secs(2)))
+    .path_max_retrans(3)
+    .assoc_max_retrans(4)
+    .heartbeat(Duration::from_secs(5))
+    .build()?;
+```
+
+Shorter limits detect failures sooner and also treat a short outage as a loss (the supervised client then reconnects and reports a new
+`Up { generation }`), so pick them with the redundancy of your transport network in mind. `assoc.applied_options()` shows what the kernel
+holds.
+
 Changeable at run time (38.413 §8.7.2 / §8.7.3 TNL association changes): `ManagedClient::update_peers`, `close`,
 `NgapAssociation::shutdown` / `abort`, `NgapServer::set_allow_list`, `close_association`. Everything else is fixed at start.
 Adding a second TNL association means the NF starts another `ManagedClient`; `TnlaInfo { usage, weight }` is plain metadata the
@@ -615,7 +635,8 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       ends with `GaveUp`; (b) `recv` spun on an end-of-file that came while a message was half received; (c) messages and notifications are
       reassembled in separate buffers; (d) `SctpListener::accept` waits out `EMFILE` / `ENFILE` / `ENOMEM` / `ENOBUFS` instead of failing;
       (e) a full event channel no longer delays `close()`; (f) a malformed SCTP notification is skipped by `recv_pdu` instead of ending the
-      association. 98 tests.
+      association; (g) a second review: `NgapConfig::validate` and `ManagedClient::update_peers` check the AMF address list (one family, one port;
+      `update_peers` also ignores repeated addresses), so a bad runtime update is refused instead of dropping the association and ending the supervisor. 100 tests.
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /

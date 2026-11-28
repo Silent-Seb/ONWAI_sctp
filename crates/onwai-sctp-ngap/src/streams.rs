@@ -16,7 +16,9 @@ pub enum StreamPolicy {
     /// Hash the UE key onto a stream: stateless, the same key always gives the same stream.
     #[default]
     PerUeHash,
-    /// First use of a key takes the next stream in turn and keeps it until [`UeStreamMap::forget`]: even spread.
+    /// First use of a key takes the next stream in turn and keeps it until [`UeStreamMap::forget`]: even spread. The map
+    /// holds one entry per key until then, so call `forget` (`NgapAssociation::forget_ue`) when a UE context ends or the
+    /// map grows without bound.
     RoundRobinPinned,
     /// Everything on stream 0 (for peers that negotiated one stream, or to debug).
     AllOnZero,
@@ -31,7 +33,9 @@ pub enum StreamSelect {
     /// UE-associated signalling: the stream the policy keeps for this key (use the RAN-UE-NGAP-ID or AMF-UE-NGAP-ID,
     /// whichever you identify the UE with, consistently).
     Ue(u64),
-    /// A specific stream, e.g. the one a request arrived on.
+    /// A specific stream. It must be below the association's negotiated **outbound** stream count (`PeerInfo::out_streams`),
+    /// otherwise the send fails with `InvalidStream`. The stream a request arrived on is an *inbound* id: it is only a valid
+    /// reply stream when the peer negotiated at least as many outbound streams as inbound ones.
     Explicit(u16),
 }
 

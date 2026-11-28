@@ -73,7 +73,10 @@ impl NgapServer {
                 Some(ActiveGuard(self.active.clone())),
             );
             let mut reg = self.registry.lock().unwrap();
-            reg.retain(|_, w| w.upgrade().is_some());
+            // sweep dead entries only when they could outnumber the live ones, so accepting stays O(1) on average
+            if reg.len() > 2 * self.active.load(Ordering::SeqCst) + 16 {
+                reg.retain(|_, w| w.upgrade().is_some());
+            }
             reg.insert(assoc.peer().assoc_id, assoc.downgrade());
             return Ok(assoc);
         }

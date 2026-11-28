@@ -283,7 +283,8 @@ impl NgapAssociation {
         }
     }
 
-    /// Graceful close (see [`SctpAssociation::shutdown`]).
+    /// Graceful close (see [`SctpAssociation::shutdown`]). Call it before dropping the last clone: a plain drop sends an
+    /// ABORT, not a SHUTDOWN, when received PDUs are still unread, and the peer then reports the association lost.
     pub async fn shutdown(&self) -> Result<(), NgapError> {
         Ok(self.0.sctp.shutdown().await?)
     }

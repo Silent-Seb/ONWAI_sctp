@@ -95,8 +95,12 @@ struct RxState {
 /// An established SCTP association (one-to-one style socket).
 ///
 /// `send` and `recv` take `&self`, so an `Arc<SctpAssociation>` can be shared by one reader task and any number of
-/// writers. `recv` is cancel-safe. Dropping the last handle closes the association gracefully, or aborts it after
-/// [`SctpAssociation::abort_on_drop`].
+/// writers. `recv` is cancel-safe.
+///
+/// **Closing.** Dropping the last handle closes the socket, and the kernel then chooses: a graceful SHUTDOWN if no
+/// received user data is left unread, an ABORT if some is (the peer sees the association lost, not a shutdown; an unread
+/// notification does not count). Measured on Linux 6.17 and pinned by a test. To close gracefully whatever is queued, call
+/// [`SctpAssociation::shutdown`] first; after [`SctpAssociation::abort_on_drop`] the drop always aborts.
 #[derive(Debug)]
 pub struct SctpAssociation {
     fd: AsyncFd<OwnedFd>,

@@ -44,6 +44,10 @@ one-to-one sockets. A graceful close is `shutdown(SHUT_WR)`; an abort is `SO_LIN
 which is why `abort(self)` consumes the association and a shared one aborts when its last handle is dropped
 (`abort_on_drop`).
 
+Closing by dropping is not always graceful: if received user data is still unread, the kernel sends an ABORT instead of a SHUTDOWN and the
+peer sees `CommLost` (an unread notification does not count). Measured on Linux 6.17 and pinned by
+`dropping_with_unread_data_aborts_but_shutdown_stays_graceful`. Call `shutdown().await` first when the close must be graceful.
+
 ## The receive path
 
 `recvmsg` returns one SCTP message in pieces when the buffer is smaller than the message (only the last piece carries

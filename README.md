@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-6 done, two review rounds applied.** 100 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
+> **Status: steps 0-6 done, four review rounds applied.** 101 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
 > end to end, and the CI workflow (fmt, clippy, tests, examples) is green on GitHub. A loopback packet capture of the example pair was checked
 > on 2026-11-27 (see tutorial step 6).
 > Rules that come from TS 38.412, which is not in the local spec folder, are marked **verify**.
@@ -91,6 +91,8 @@ generated crate.
 9. **The adapter sends nothing on its own.** Like the codec, it hands you what happened (`Invalid`, `AssociationLost`,
    `Up { generation }`) and you decide what to send (NG Setup, Error Indication, …).
 10. **NGAP is always sent ordered** (38.413 clause 6, in-sequence delivery); unordered delivery is not offered by the adapter.
+11. **Close with `shutdown().await`.** Dropping an association is graceful only if no received data is still unread; otherwise the kernel
+    sends an ABORT and the peer sees `CommLost` instead of `Shutdown` (measured, pinned by a test). `shutdown()` is graceful whatever is queued.
 
 ---
 
@@ -582,7 +584,7 @@ SHUTDOWN / SHUTDOWN-ACK / SHUTDOWN-COMPLETE. The chunks were decoded with a smal
 
 ```bash
 sudo modprobe sctp
-cargo test --workspace --all-features -j2    # 100 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
+cargo test --workspace --all-features -j2    # 101 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
 cargo test -p sctp-sys -p onwai-sctp -j2     # no ONWAI_ngap needed
 ```
 Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with `CI` set they fail instead. More in `docs/testing.md`.
@@ -638,6 +640,11 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       (e) a full event channel no longer delays `close()`; (f) a malformed SCTP notification is skipped by `recv_pdu` instead of ending the
       association; (g) a second review: `NgapConfig::validate` and `ManagedClient::update_peers` check the AMF address list (one family, one port;
       `update_peers` also ignores repeated addresses), so a bad runtime update is refused instead of dropping the association and ending the supervisor. 100 tests.
+- [x] **Fourth review (2026-11-28).** (a) the ONWAI_ngap pin was 10 commits behind (it lacked the clause 10.3.5 tolerance for a missing
+      non-Reject mandatory IE and the any-depth unknown-IE check); now `4bc7f35`; (b) the docs said dropping an association closes it gracefully: with
+      unread data the kernel aborts, so the docs say so and a test pins both that and the graceful `shutdown()`; (c) docs for `StreamSelect::Explicit`
+      (outbound stream count) and `RoundRobinPinned` (call `forget_ue`); the server sweeps dead registry entries only when they could outnumber live
+      ones. 101 tests.
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /

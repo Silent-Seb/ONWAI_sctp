@@ -594,3 +594,59 @@ async fn send_waits_when_the_peer_does_not_read() {
     })
     .await;
 }
+
+/// Everything the peer's `recv` reports until the association is over.
+async fn notifications_until_closed(a: &SctpAssociation) -> Vec<Notification> {
+    let mut notes = Vec::new();
+    loop {
+        match a.recv().await {
+            Ok(Event::Notification(n)) => notes.push(n),
+            Ok(Event::Message(_)) => {}
+            Ok(other) => panic!("{other:?}"),
+            Err(e) if e.is_closed() => return notes,
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+fn comm_lost(notes: &[Notification]) -> bool {
+    notes
+        .iter()
+        .any(|n| matches!(n, Notification::AssocChange(a) if a.state == AssocState::CommLost))
+}
+
+/// Pins what `SctpAssociation`'s docs say about closing with user data still unread (the kernel's rule for
+/// `close(2)`): dropping the handle aborts, `shutdown()` stays graceful.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_with_unread_data_aborts_but_shutdown_stays_graceful() {
+    require_sctp!();
+    within(async {
+        // dropped with a message nobody read: the peer sees the association lost
+        let (_l, c, s, _) = pair(&cfg_local(), &cfg_local()).await;
+        c.send(&OutMessage::new(0, 60, Bytes::from_static(b"unread")))
+            .await
+            .unwrap();
+        // loopback delivery is immediate; give the kernel time to queue it on the server's socket
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(s);
+        assert!(comm_lost(&notifications_until_closed(&c).await));
+
+        // the same situation closed with shutdown(): no loss reported
+        let (_l, c, s, _) = pair(&cfg_local(), &cfg_local()).await;
+        c.send(&OutMessage::new(0, 60, Bytes::from_static(b"unread")))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        s.shutdown().await.unwrap();
+        drop(s);
+        let notes = notifications_until_closed(&c).await;
+        assert!(!comm_lost(&notes), "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|n| matches!(n, Notification::Shutdown { .. })),
+            "{notes:?}"
+        );
+    })
+    .await;
+}

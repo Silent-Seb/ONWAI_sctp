@@ -250,3 +250,46 @@ fn garbage_never_panics() {
         let _ = parse_notification(&b);
     }
 }
+
+/// Random bodies under a header of a real notification type, with a correct, short, long or random length field and
+/// plausible address families sprinkled in: reaches the length checks and the embedded-address parsing, which plain random
+/// bytes (almost always an unknown type) do not. A one-off run of 5.5 million such inputs, with and without overflow
+/// checks, found no panic; this keeps a bounded part of it.
+#[test]
+fn structured_garbage_never_panics() {
+    let mut x = 0x1234_5678_9abc_def1u64;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let (mut parsed, mut refused) = (0u32, 0u32);
+    for round in 0..200_000u32 {
+        let len = 8 + (next() % 240) as usize;
+        let mut b: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        let kind = 0x8000 + (next() % 20) as u16; // SCTP_SN_TYPE_BASE + 0..20
+        b[..2].copy_from_slice(&kind.to_ne_bytes());
+        let declared = match next() % 4 {
+            0 => len as u32,
+            1 => (len as u32).saturating_sub(1 + (next() % 20) as u32),
+            2 => len as u32 + (next() % 20) as u32,
+            _ => next() as u32,
+        };
+        b[4..8].copy_from_slice(&declared.to_ne_bytes());
+        if round % 2 == 0 {
+            for o in (8..len - 2).step_by(2) {
+                if next() % 8 == 0 {
+                    let family: u16 = if next() % 2 == 0 { 2 } else { 10 }; // AF_INET, AF_INET6
+                    b[o..o + 2].copy_from_slice(&family.to_ne_bytes());
+                }
+            }
+        }
+        match parse_notification(&b) {
+            Ok(_) => parsed += 1,
+            Err(_) => refused += 1,
+        }
+    }
+    // both outcomes must be common, or the generator no longer exercises the parser
+    assert!(parsed > 10_000 && refused > 10_000, "{parsed} / {refused}");
+}

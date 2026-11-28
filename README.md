@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-6 done, six review rounds applied.** 104 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
+> **Status: steps 0-6 done, seven review rounds applied.** 105 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
 > end to end, and the CI workflow (fmt, clippy, tests, examples) is green on GitHub. A loopback packet capture of the example pair was checked
 > on 2026-11-27 (see tutorial step 6).
 > Rules that come from TS 38.412, which is not in the local spec folder, are marked **verify**.
@@ -585,7 +585,7 @@ SHUTDOWN / SHUTDOWN-ACK / SHUTDOWN-COMPLETE. The chunks were decoded with a smal
 
 ```bash
 sudo modprobe sctp
-cargo test --workspace --all-features -j2    # 104 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
+cargo test --workspace --all-features -j2    # 105 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
 cargo test -p sctp-sys -p onwai-sctp -j2     # no ONWAI_ngap needed
 ```
 Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with `CI` set they fail instead. More in `docs/testing.md`.
@@ -655,6 +655,9 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       for an association that ran out of retransmissions) as a plain I/O error, so `is_closed()` was false for exactly the dead-peer case; it now maps
       to `Closed`. Both are unit-tested on the classification only: a host without IPv6 and a real retransmission timeout (needs root to drop
       packets; unprivileged network namespaces are off on this host) were not reproduced. 104 tests.
+- [x] **Seventh review (2026-11-28).** No defect found. Checked: the README's example listings are byte-identical to the example files and the two
+      other snippets compile; no other project names or TODO markers in the repo; `parse_notification` survived 5.5 million structured random inputs
+      (debug build, overflow checks on); a bounded version is now `structured_garbage_never_panics`. 105 tests.
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /
@@ -669,6 +672,6 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
 3. **Packet capture:** the NG Setup exchange was captured and hand-decoded (PPID 60, stream 0). Still to do: open a capture in the Wireshark `ngap`
    dissector, and capture UE-associated traffic on a stream >= 1 (needs an example that sends an Initial UE Message).
 4. Not implemented, by design: DTLS / SCTP-AUTH, one-to-many sockets, Windows / macOS, TNL association selection by weight.
-5. Possible later work: a cargo-fuzz target for `parse_notification`, SCTP over UDP (`encaps_port`), metrics hooks, a second example with
+5. Possible later work: a cargo-fuzz target for `parse_notification` (a structured-random test is in `tests/notify.rs`, and a one-off run of 5.5 million inputs found nothing), SCTP over UDP (`encaps_port`), metrics hooks, a second example with
    Initial UE Message and UE-associated stream use end to end.
 6. Nothing is pushed; `origin` is set to `git@github.com:Silent-Seb/ONWAI_sctp.git`.

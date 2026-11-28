@@ -84,7 +84,8 @@ impl SctpSocket {
     /// Create a socket of the given family.
     pub fn new(family: Family) -> Result<Self> {
         Ok(Self {
-            fd: sys::socket(family).map_err(Error::from_socket_creation)?,
+            fd: sys::socket(family)
+                .map_err(|e| Error::from_socket_creation_in(e, family == Family::V6))?,
             family,
         })
     }

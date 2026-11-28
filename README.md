@@ -4,7 +4,7 @@ A Rust **SCTP transport wrapper** for the 5G **N2 (NG-C) interface**, for both e
 associations from NG-RAN nodes) and the **O-CU** (the O-RAN CU-CP, which establishes the association and starts with NG Setup).
 It carries the NGAP PDUs produced by [ONWAI_ngap](../ONWAI_ngap), but its core crate knows nothing about NGAP.
 
-> **Status: steps 0-6 done, five review rounds applied.** 102 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
+> **Status: steps 0-6 done, six review rounds applied.** 104 tests pass on loopback (kernel SCTP, real `onwai-ngap` PDUs), both example pairs run
 > end to end, and the CI workflow (fmt, clippy, tests, examples) is green on GitHub. A loopback packet capture of the example pair was checked
 > on 2026-11-27 (see tutorial step 6).
 > Rules that come from TS 38.412, which is not in the local spec folder, are marked **verify**.
@@ -585,7 +585,7 @@ SHUTDOWN / SHUTDOWN-ACK / SHUTDOWN-COMPLETE. The chunks were decoded with a smal
 
 ```bash
 sudo modprobe sctp
-cargo test --workspace --all-features -j2    # 102 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
+cargo test --workspace --all-features -j2    # 104 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
 cargo test -p sctp-sys -p onwai-sctp -j2     # no ONWAI_ngap needed
 ```
 Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with `CI` set they fail instead. More in `docs/testing.md`.
@@ -650,6 +650,11 @@ Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with
       local address (IPv4 peers: `MixedFamilies`; IPv6 peers: the O-CU bound the AMF's own port); defaults are now applied per role when the
       file is read; (b) a heartbeat interval below 1 ms was accepted and sent to the kernel as 0 (= unchanged); now rejected. Probed and fine: a
       `[::]` listener serves IPv4 and IPv6 clients (an IPv4 peer shows as `[::ffff:a.b.c.d]` on the AMF side). 102 tests.
+- [x] **Sixth review (2026-11-28).** (a) on a host without IPv6 the default AMF address `[::]:38412` failed with "the kernel has no SCTP support
+      (modprobe sctp)"; it is now `Error::Ipv6Unavailable` and says to use IPv4 addresses; (b) `send` / `recv` met `ETIMEDOUT` (what the kernel keeps
+      for an association that ran out of retransmissions) as a plain I/O error, so `is_closed()` was false for exactly the dead-peer case; it now maps
+      to `Closed`. Both are unit-tested on the classification only: a host without IPv6 and a real retransmission timeout (needs root to drop
+      packets; unprivileged network namespaces are off on this host) were not reproduced. 104 tests.
 - [x] **6. Examples, docs, CI** — `echo_server` / `echo_client` (`onwai-sctp`), `amf_server` / `ocu_client` (`onwai-sctp-ngap`), run end to end on
       this host (echo with a graceful shutdown; the O-CU retries four times until the AMF starts, then NG Setup completes); `docs/architecture.md`,
       `docs/ngap-transport-rules.md`, `docs/testing.md`; the tutorial above is built from the example files; CI loads the `sctp` module, runs fmt /

@@ -69,6 +69,12 @@ pub enum Error {
     /// The kernel has no SCTP support (`sudo modprobe sctp`).
     #[error("the kernel has no SCTP support ({0}); try `sudo modprobe sctp`")]
     KernelSctpUnavailable(#[source] io::Error),
+    /// The host has no IPv6 (an `AF_INET6` socket cannot be created), for example because it was booted with
+    /// `ipv6.disable=1`. Use IPv4 addresses; the default AMF address `[::]:38412` is IPv6.
+    #[error(
+        "IPv6 is not available on this host ({0}); use IPv4 addresses (the default AMF address [::]:38412 is IPv6)"
+    )]
+    Ipv6Unavailable(#[source] io::Error),
     /// A system call failed.
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
@@ -137,6 +143,18 @@ impl Error {
 }
 
 impl Error {
+    /// Like [`Error::from_socket_creation`], knowing the family that was asked for: a missing `AF_INET6` is a host
+    /// without IPv6, not a kernel without SCTP.
+    pub(crate) fn from_socket_creation_in(e: io::Error, ipv6: bool) -> Self {
+        if ipv6 && e.raw_os_error() == Some(libc::EAFNOSUPPORT) {
+            Self::Ipv6Unavailable(e)
+        } else {
+            Self::from_socket_creation(e)
+        }
+    }
+}
+
+impl Error {
     /// The association is gone: [`Error::Closed`], or a reset / broken-pipe style I/O error.
     pub fn is_closed(&self) -> bool {
         match self {
@@ -147,7 +165,10 @@ impl Error {
     }
 }
 
-/// Map the errors a dead association produces to [`Error::Closed`], leave the rest as I/O errors.
+/// Map the errors a dead association produces to [`Error::Closed`], leave the rest as I/O errors. `ETIMEDOUT` is the
+/// error the kernel keeps for an association that failed on its retransmission limit (`ECONNRESET` for a peer ABORT):
+/// a `send` or `recv` that meets it on an established association has met the end of that association.
+/// (From the kernel's behaviour as documented in `sctp(7)`; not reproduced here, because dropping packets needs root.)
 pub(crate) fn classify_io(e: io::Error) -> Error {
     if is_closed_errno(&e) {
         Error::Closed
@@ -164,8 +185,43 @@ fn is_closed_errno(e: &io::Error) -> bool {
             | Some(libc::ENOTCONN)
             | Some(libc::ECONNABORTED)
             | Some(libc::ESHUTDOWN)
+            | Some(libc::ETIMEDOUT)
     )
 }
 
 /// `Result` with this crate's [`enum@Error`].
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn errno(n: i32) -> io::Error {
+        io::Error::from_raw_os_error(n)
+    }
+
+    #[test]
+    fn the_errors_of_a_dead_association_are_closed() {
+        for n in [
+            libc::ECONNRESET,
+            libc::EPIPE,
+            libc::ENOTCONN,
+            libc::ECONNABORTED,
+            libc::ESHUTDOWN,
+            libc::ETIMEDOUT,
+        ] {
+            assert!(matches!(classify_io(errno(n)), Error::Closed), "{n}");
+        }
+        assert!(matches!(classify_io(errno(libc::EINVAL)), Error::Io(_)));
+    }
+
+    #[test]
+    fn a_missing_ipv6_is_not_reported_as_a_missing_sctp_module() {
+        let e = Error::from_socket_creation_in(errno(libc::EAFNOSUPPORT), true);
+        assert!(matches!(e, Error::Ipv6Unavailable(_)), "{e}");
+        let e = Error::from_socket_creation_in(errno(libc::EPROTONOSUPPORT), true);
+        assert!(matches!(e, Error::KernelSctpUnavailable(_)), "{e}");
+        let e = Error::from_socket_creation_in(errno(libc::EAFNOSUPPORT), false);
+        assert!(matches!(e, Error::KernelSctpUnavailable(_)), "{e}");
+    }
+}

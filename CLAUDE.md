@@ -24,6 +24,7 @@ holds the scope, the configuration table, the API the plan commits to and the st
 - `onwai-sctp-ngap` pulls the generated `ngap-types` (~660 MB to type-check). The old dev host had 1.85 GB RAM and needed `-j2`; the current one
   (30 GB, 14 cores, since 2026-11-27) does not, but keep `-j2` in mind when working on a small machine.
 - Before each commit: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -j2 -- -D warnings`, `cargo test --workspace --all-features -j2`.
+- CI also runs `cargo deny check` (`deny.toml`). A new licence or git source has to be added there on purpose.
 - CI (`.github/workflows/ci.yml`): `permissions: contents: read`, third-party actions pinned to a commit hash (tag in the comment; look a new one up with
   `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`), and a `cargo doc` step with `RUSTDOCFLAGS="-D warnings"` so broken doc links fail.
 - Commit trailer: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.

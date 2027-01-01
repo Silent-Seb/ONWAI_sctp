@@ -39,10 +39,11 @@ The code is written from the protocol documents and the kernel header, not trans
 ```
 ONWAI_sctp/
 ├── Cargo.toml  rust-toolchain.toml  rustfmt.toml       workspace; toolchain pinned to 1.100.0 like ONWAI_ngap
+├── deny.toml                                           cargo-deny: advisories, licences, crate sources
 ├── .cargo/config.toml                                  optional local override of the ONWAI_ngap dependency
 ├── .cargo/config.local.toml.example                    [patch] to a sibling ../ONWAI_ngap (copy to config.local.toml; git-ignored)
 ├── README.md  CLAUDE.md  LICENSE  NOTICE.md
-├── .github/workflows/ci.yml                            fmt, clippy -D warnings, tests (loads the sctp module on the runner)
+├── .github/workflows/ci.yml                            fmt, clippy -D warnings, tests (loads the sctp module on the runner), cargo deny
 ├── docs/
 │   ├── architecture.md          layering, where `unsafe` lives, cancel-safety, data flow
 │   ├── ngap-transport-rules.md  what 38.413 / 38.412 require of the transport, with the "verify" list
@@ -587,6 +588,7 @@ SHUTDOWN / SHUTDOWN-ACK / SHUTDOWN-COMPLETE. The chunks were decoded with a smal
 sudo modprobe sctp
 cargo test --workspace --all-features -j2    # 105 tests; the adapter's fetch ONWAI_ngap from GitHub over HTTPS (or use the local override)
 cargo test -p sctp-sys -p onwai-sctp -j2     # no ONWAI_ngap needed
+cargo deny check                            # advisories, licences, crate sources (deny.toml); also a CI job
 ```
 Without the kernel module the kernel-backed tests print `SKIPPED` and pass; with `CI` set they fail instead. More in `docs/testing.md`.
 

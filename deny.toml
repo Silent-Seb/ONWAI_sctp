@@ -1,0 +1,21 @@
+# cargo-deny: licences, advisories and sources of the dependency tree (`cargo deny check`).
+[graph]
+all-features = true
+
+[licenses]
+# what the dependency tree actually uses; a new licence has to be added on purpose
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# path dependencies between our own (unpublished) crates have no version
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# onwai-sctp-ngap takes the NGAP codec from its sibling, pinned by rev
+allow-git = ["https://github.com/Silent-Seb/ONWAI_ngap"]
